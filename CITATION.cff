@@ -1,0 +1,25 @@
+cff-version: "1.2.0"
+message: "If you use the QuARK Attention implementation or experiment code, please cite this software."
+type: software
+title: "QuARK Attention"
+authors:
+  - family-names: Shulman
+    given-names: Yaniv
+version: "0.1.0"
+license-url: "https://github.com/yaniv-shulman/quark-attention#license"
+repository-code: "https://github.com/yaniv-shulman/quark-attention"
+abstract: >-
+  PyTorch reference implementation and graph benchmark experiments for QuARK Attention,
+  a method that learns quantized routing for sparse Transformer attention.
+keywords:
+  - sparse attention
+  - Transformers
+  - learned routing
+  - graph benchmarks
+references:
+  - type: unpublished
+    title: "QuARK Attention: Learning Quantized K-Way Routing for Sparse Transformers"
+    authors:
+      - family-names: Shulman
+        given-names: Yaniv
+    notes: "Unpublished manuscript. arXiv identifier and DOI pending."

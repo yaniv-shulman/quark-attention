@@ -1,0 +1,1087 @@
+\documentclass[preprint,1p,times,authoryear,nopreprintline]{elsarticle}
+
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs,multirow,array,tabularx}
+\usepackage{graphicx}
+\usepackage{placeins}
+\graphicspath{{graphics/}{paper/graphics/}}
+\usepackage[dvipsnames,table]{xcolor}
+\usepackage{microtype}
+\usepackage{lineno}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage[noend]{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds,decorations.pathreplacing,shapes.misc}
+\usepackage{natbib}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage[nameinlink,capitalise]{cleveref}
+
+% elsarticle already includes "Appendix" in appendix reference numbers.
+\crefname{appendix}{}{}
+\Crefname{appendix}{}{}
+\crefname{subappendix}{}{}
+\Crefname{subappendix}{}{}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=MidnightBlue,
+  citecolor=MidnightBlue,
+  urlcolor=MidnightBlue
+}
+
+\definecolor{quarkblue}{HTML}{DCEBFA}
+\definecolor{quarkblueedge}{HTML}{3478B8}
+\definecolor{quarkorange}{HTML}{FCE6CD}
+\definecolor{quarkorangeedge}{HTML}{C56D16}
+\definecolor{quarkgreen}{HTML}{DDF2E3}
+\definecolor{quarkgreenedge}{HTML}{3B8A55}
+\definecolor{quarkpurple}{HTML}{EAE1F5}
+\definecolor{quarkpurpleedge}{HTML}{7651A8}
+\definecolor{quarkgray}{HTML}{F2F3F5}
+\definecolor{quarkgrayedge}{HTML}{6B7280}
+\definecolor{bucketA}{HTML}{CFE8FF}
+\definecolor{bucketB}{HTML}{FFE0B5}
+\definecolor{bucketC}{HTML}{D8F3DC}
+\definecolor{bucketD}{HTML}{E9D5FF}
+
+\newcommand{\quark}{\textsc{QuARK}}
+\newcommand{\stopgrad}{\operatorname{sg}}
+\newcommand{\softplus}{\operatorname{softplus}}
+\newcommand{\logit}{\operatorname{logit}}
+\newcommand{\ind}{\mathbb{I}}
+\newcommand{\R}{\mathbb{R}}
+
+\linenumbers
+
+
+\title{\texorpdfstring{\quark{} Attention\\[0.3em]
+{\large Learning Quantized K-Way Routing for Sparse Transformers}}
+{QuARK Attention: Learning Quantized K-Way Routing for Sparse Transformers}}
+\date{\today}
+
+
+\begin{document}
+
+\begin{frontmatter}
+
+\author{Yaniv Shulman}
+\ead{yaniv@shulman.info}
+
+\begin{abstract}
+Self-attention flexibly models interactions between tokens but incurs quadratic computational cost, motivating sparse mechanisms that preserve the most useful relationships. We introduce \quark{} Attention, which formulates content-adaptive sparse routing as learning a discrete partition of the model's attention-induced interaction graph. Routing is learned jointly with the Transformer through a differentiable auxiliary objective that shapes both the routing encoder and the representations that determine attention, allowing the routing structure and attention geometry to co-adapt. Sigmoid-relaxed binary addresses define differentiable same-bucket collision probabilities: alignment encourages attention-important token pairs to share an address, while log-uniformity discourages excess background collisions. The forward pass nevertheless uses hard bucket-sorted sparse attention without differentiating through discrete assignments or sorting. Across three controlled graph benchmarks, \quark{} improves median test accuracy on MalNetTiny by 5.0 percentage points over the strongest baseline and achieves the lowest aggregate normalized test error on OpenABC-D. Routing diagnostics reveal that stronger collision enrichment, broader bucket utilization, or greater preservation of attention-important pairs do not individually guarantee better task performance. These findings support learning sparse attention as a relational preservation problem, where routing and attention are jointly shaped by the downstream task.
+\end{abstract}
+\end{frontmatter}
+
+\section{Introduction}
+\label{sec:introduction}
+
+Self-attention is a general mechanism for content-dependent interaction among tokens, and it is now central to models of sequences, images, sets, and graphs~\citep{vaswani2017attention,lin2022survey}. Its flexibility comes from evaluating every query--key pair. For a context of $n$ tokens, dense attention therefore performs quadratic arithmetic in $n$, but memory-efficient exact implementations such as FlashAttention avoid materializing the full score matrix~\citep{dao2022flashattention}. The arithmetic cost becomes the dominant obstacle when the object of interest contains tens of thousands of elements or when the goal is to isolate the behavior of attention without relying on distributed pretraining and highly specialized kernels. This paper asks whether the useful part of the dense interaction pattern can instead be learned as a compact, discrete partition during task training.
+
+Efficient-attention methods approach this issue in several ways. Some impose fixed sparse patterns, some approximate the dense operator with kernel or low-rank structure, some learn sparse masks or sparse outputs from dense-attention supervision, and some route tokens according to content-dependent hashes, clusters, or learned orderings (see \cref{sec:related} for details). The last family is closest to our goal because its sparsity pattern can depend on the input rather than only on token position. Its central difficulty is optimization: the operations that make routing efficient at execution time are discrete assignments, sorting, and indexed sparse kernels, whereas standard gradient training expects a smooth path.
+
+Relational compression studies constrained representations in terms of the relationships they preserve, rather than requiring reconstruction of the individual elements themselves~\citep{shulman2026relationalcompression}. From this perspective, \quark{} learns which attention-induced token relationships should remain accessible under constrained sparse execution. For each layer and head, dense attention can be viewed as a weighted graph over tokens, where large edge weights indicate interactions the model would prefer to preserve. Sparse attention replaces this fully connected graph with a learned discrete partition: tokens assigned to the same part are preferentially kept within the same sparse routing neighborhood, while many cross-part interactions are removed. Because partitions are discrete assignments, \quark{} learns them through a smooth surrogate objective while still using hard partitions for sparse execution.
+
+\quark{} trains this partition in stochastic discrete-routing collision space rather than by differentiating through the hard routing decisions themselves. Sigmoid-relaxed routing bits induce a distribution over complete binary addresses, and the probability that two independently drawn addresses match defines a differentiable same-partition collision statistic. Relations that receive strong attention provide positive evidence that two tokens should remain colocated in the sparse partition. Alignment makes these attention-important relations likely to collide, while uniformity suppresses aggregate background collision relative to a uniform-code reference. Weak attention pairs are therefore not treated as explicit negatives one by one; instead, they belong to the background connectivity that the learned partition may suppress.
+
+The router learns from an attention graph that evolves during task training rather than from a fixed graph. The auxiliary objective also provides a direct gradient path to the representations that define attention, allowing the router and attention geometry to co-adapt.
+
+The paper makes the following contributions:
+\begin{itemize}[leftmargin=1.35em,itemsep=0.25em,topsep=0.35em]
+    \item We formulate content-adaptive sparse attention as attention-conditioned graph partitioning, with a differentiable training objective for learning useful discrete partitions that are executed as hard sparse attention.
+    \item We derive an alignment--uniformity objective in stochastic discrete-routing collision space: relaxed binary addresses induce a complete-code collision kernel, attention supervision aligns important relations, and a Renyi-2-motivated uniform reference controls background collisions.
+    \item We implement and evaluate three sparse \quark{} execution variants that trade off local routed attention, global summary communication, and bucket-level aggregation, with different theoretical and practical compute--memory profiles for different constraints.
+    \item We benchmark \quark{} against five sparse or approximate attention baselines on three graph tasks, comparing task quality, runtime, and memory use. Targeted ablations examine routing behavior.
+\end{itemize}
+
+
+\section{\quark{} Attention}
+\label{sec:method}
+
+\subsection{Architecture overview}
+\label{sec:architecture-overview}
+
+\quark{} is inserted into the attention block of a Transformer encoder layer. Following the original Transformer attention formulation~\citep{vaswani2017attention}, the layer-specific projections produce $Q,K,V$, while a routing representation from the same layer is passed to a shared routing encoder $E_\theta$. This encoder outputs raw per-head binary routing logits. The forward pass thresholds those logits into hard binary addresses, converts the addresses to integer bucket IDs, and uses the bucket IDs to organize sparse attention. During training, sampled query--key relationships define an auxiliary alignment--uniformity objective that updates the shared routing encoder and propagates through sampled routing inputs into the layer representations; the main task loss continues to train the Transformer stack end to end.
+
+Let $X^{(\ell)}\in\R^{n\times d}$ denote the token states entering attention layer $\ell$. For clarity, the batch index is omitted. Standard multi-head projections produce
+\begin{equation}
+Q^{(\ell)} = X^{(\ell)}W_Q^{(\ell)},\qquad
+K^{(\ell)} = X^{(\ell)}W_K^{(\ell)},\qquad
+V^{(\ell)} = X^{(\ell)}W_V^{(\ell)},
+\end{equation}
+where $Q,K,V$ are reshaped into $H$ heads of width $d_h$. For query token $i$ and key token $j$, dense attention in head $h$ is
+\begin{equation}
+A^{(\ell,h)}_{ij}
+= \frac{\exp\!\left(\left(q^{(\ell,h)}_i\right)^\top k^{(\ell,h)}_j/\sqrt{d_h}\right)}
+{\sum_{j'\in\mathcal{J}_i}\exp\!\left(\left(q^{(\ell,h)}_i\right)^\top k^{(\ell,h)}_{j'}/\sqrt{d_h}\right)},
+\label{eq:dense-attn}
+\end{equation}
+with $\mathcal{J}_i$ the set of valid key indices for query $i$. Computing all entries of $A$ costs $\mathcal{O}(Hn^2d_h)$.
+
+\quark{} sparsifies this interaction by learning, for each attention head, a partition of tokens into buckets defined by shared routing addresses. Before attention is computed, each token--head pair receives a binary routing address $\mathbf b_{ih}\in\{0,1\}^b$, giving an address space of $K=2^b$ discrete attention buckets.
+
+A bucket ID organizes the sparse routing neighborhood rather than specifying an attention edge directly. Tokens assigned to the same bucket are preferentially kept within the same routing neighborhood, but need not all attend to one another. The execution mechanisms are described in \cref{sec:hard-execution}.
+
+Following Reformer-style hash-sorted attention~\citep{kitaev2020reformer}, a chunk is a fixed-length contiguous block of the bucket-sorted sequence. Local sparse attention is then computed over a bounded neighborhood of chunks.
+
+\Cref{fig:quark_architecture} summarizes the architectural and training paths. Each Transformer layer has its own $Q/K/V$ projections, while the \quark{} routing encoder is shared across layers. Sampled query--key pairs define the dense-attention supervision signal used by the routing objective, and routing gradients flow through the sampled representations into the Transformer. The following sections describe these components in detail.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth,keepaspectratio]{quark_arch}
+\caption{\textbf{QuARK architecture and training paths.}
+Each layer has its own $Q/K/V$ projections, but shares the routing encoder $E_\theta$; bucket assignments remain layer- and head-specific. Full queries determine hard sparse execution, while sampled queries support differentiable alignment--uniformity training with a stop-gradient attention teacher. Routing gradients update the shared encoder and upstream representations; the task loss trains the Transformer stack. Solid black arrows denote forward flow, dashed black arrows discrete or stop-gradient paths, and dotted red arrows gradients. Green denotes tensors, light blue Transformer layers, purple the shared encoder, and yellow objectives. Hard thresholding is deterministic.}
+\label{fig:quark_architecture}
+\end{figure}
+
+\subsection{Routing encoder and hard partition}
+\label{sec:routing-encoder}
+
+Rather than storing bucket assignments directly, \quark{} learns a factorized binary address function. The routing encoder $E_\theta$ is a compact MLP shared across \quark{} layers. It maps a routing representation $r_i^{(\ell)}$ to $Hb$ raw logits,
+\begin{equation}
+z_i^{(\ell)} = E_\theta\!\left(r_i^{(\ell)}\right)
+\in\R^{H\times b}.
+\label{eq:encoder}
+\end{equation}
+We use the concatenated per-head query projection as the routing representation, $r_i^{(\ell)}=q_i^{(\ell)}$. Thus, every token receives one address per head, computed once from its query representation and then used as that token's bucket ID in the sparse attention pattern.
+
+The executed routing path is discrete. A strict zero threshold gives the hard bit and the corresponding integer bucket ID,
+\begin{align}
+b_{i h r} &= \ind\!\left[z_{i h r}>0\right],\qquad r\in\{0,\ldots,b-1\},\\
+\mathbf b_{ih} &= \left(b_{ih0},\ldots,b_{ih,b-1}\right)\in\{0,1\}^b,\\
+\kappa_{ih} &= \sum_{r=0}^{b-1}2^r b_{i h r}\in\{0,\ldots,2^b-1\}.
+\label{eq:hard-code}
+\end{align}
+The sparse attention computation is differentiated with routing assignments held fixed. No task-loss gradient propagates through thresholding, sorting decisions, or discrete index selection into the routing logits. \quark{} does not use a straight-through estimator. The hard routing path therefore defines the exact sparse computation, while the differentiable objective below trains the logits that induce it. \Cref{fig:single-layer-quark} shows how the hard routing path and the auxiliary supervision path interact within one layer.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth,keepaspectratio]{quark_single_layer_mechanism}
+\caption{\textbf{Single-layer QuARK routing and supervision.}
+The shared encoder $E_\theta$ supplies routing logits to the hard sparse-execution path and the sampled alignment--uniformity objective. The attention teacher is stop-gradient; routing gradients reach the encoder and upstream representations through sampled queries, not through hard routing. Solid black arrows show forward flow, dashed black arrows discrete or stop-gradient paths, and dotted red arrows gradients. Green denotes tensors, blue layer-specific operations, purple shared or deterministic routing operations, and yellow objectives. Standard Transformer components and the adaptive controller are omitted for clarity.}
+\label{fig:single-layer-quark}
+\end{figure}
+
+\subsection{Hard bucket execution}
+\label{sec:hard-execution}
+
+Hard bucket execution is the sparse attention computation used during training and inference after routing logits are thresholded into bucket IDs. \quark{} provides three variants: sorted chunks, sorted chunks with global chunk summaries, and sorted chunks with projected bucket summaries. They share the learned routing representation but differ in communication paths and computational cost. Following the Reformer-style sorted-chunk principle~\citep{kitaev2020reformer}, hard bucket IDs order tokens within each head; the sorted sequence is divided into chunks of $C$ tokens, and each query chunk attends to $R=1+r_-+r_+$ neighboring chunks. These local neighborhoods tolerate bucket boundaries and imperfect occupancy. Bucket equality is not re-imposed inside the local window and does not imply all-to-all attention within a bucket. The primary experiments use \emph{sorted chunks with global chunk summaries}, which we describe next. Alternative backends, the execution diagram, and supporting ablations are detailed in \cref{app:execution-variants}.
+
+Within each head, the query, key, and value vectors of valid tokens in each sorted chunk are mean-pooled separately. Global scaled dot-product attention over these summaries produces one context vector per nonempty chunk. This vector is broadcast to the tokens in its chunk and added to their local attention outputs through a learned residual gate before the original token order is restored. This provides a low-bandwidth path between chunks that are distant in sorted order. With $M=\lceil n/C\rceil$ chunks, summary attention adds $\mathcal{O}(HM^2d_h)$ time and $\mathcal{O}(HM^2)$ attention memory. It is practical for moderate $M$ but, unlike pure sorted-chunk attention, is quadratic in $M$ and hence in $n$ for fixed $C$. The following sections define the separate sampled differentiable objective that trains the routing logits.
+
+\subsection{Attention graph supervision}
+\label{sec:attention-supervision}
+
+This subsection constructs the supervision signal that turns the model's own dense attention geometry into labels useful for learning an attention-graph partition. The routing objective treats dense attention as a weighted interaction graph and trains the hard partition to preserve its important edges. Rather than forming a full $n\times n$ dense-attention matrix, which would defeat the purpose of sparse attention, \quark{} samples aligned query/key positions from each eligible batch item using a soft per-batch target. The resulting supervision signal is computed from scaled query--key scores and is restricted to valid pairs from the same item, excluding self-token pairs.
+
+For a sampled item and head, define the raw score matrix
+\begin{equation}
+S_{ijh}
+= \frac{q_{ih}^\top k_{jh}}{\sqrt{d_h}}.
+\label{eq:sampled-attn}
+\end{equation}
+From the same score matrix, \quark{} computes two directed importance distributions independently:
+\begin{equation}
+R_{ijh}=\operatorname{softmax}_{j}(S_{ijh}),
+\qquad
+C_{ijh}=\operatorname{softmax}_{i}(S_{ijh}).
+\label{eq:row-column-importance}
+\end{equation}
+The row-conditional distribution $R$ scores which keys are important for a given query; the column-conditional distribution $C$ scores which queries are important for a given key.
+Gradients are stopped through the sampled score matrix and teacher construction, so $R$, $C$, the positive mask and affinity, and the normalized weights $W$ act as fixed supervision for the routing objective.
+
+Let $N_i^{\mathrm{row}}$ be the number of valid candidate keys for sampled query $i$, and $N_j^{\mathrm{col}}$ the number of valid candidate queries for sampled key $j$. A directed pair is selected as a positive edge only when it exceeds the corresponding uniform background level in both conditional views:
+\begin{equation}
+P_{ijh}
+= \ind\!\left[R_{ijh}>\frac{1}{N_i^{\mathrm{row}}}\right]\,
+  \ind\!\left[C_{ijh}>\frac{1}{N_j^{\mathrm{col}}}\right].
+\label{eq:positive-edge-mask}
+\end{equation}
+The two directional probabilities are fused with a harmonic affinity on selected positives,
+\begin{equation}
+H_{ijh}
+=
+\begin{cases}
+\dfrac{2R_{ijh}C_{ijh}}{R_{ijh}+C_{ijh}}, & P_{ijh}=1,\\
+0, & P_{ijh}=0,
+\end{cases}
+\label{eq:harmonic-affinity}
+\end{equation}
+and normalized within each eligible sampled item/head graph:
+\begin{equation}
+W_{ijh}
+= \frac{H_{ijh}}{\max_{i'j':P_{i'j'h}=1} H_{i'j'h}}.
+\label{eq:positive-edge-weights}
+\end{equation}
+For the sampled attention teacher, distributions are restricted to valid same-item, non-self pairs, and each empirical loss term is evaluated only for sampled item--head groups with a nonempty corresponding pair set.
+This procedure converts the dense-attention graph into a mutually supported directed supervision graph for routing. Entries with $W_{ijh}>0$ are positive edge labels whose value describes the strength of the mutual relation between query $i$ and key $j$ under the sampled attention geometry. The strongest surviving relation in each sampled item/head receives weight one, and weaker positive relations are scaled relative to it. The learned partition is then trained to preserve these weighted relations most strongly.
+
+\subsection{Collision-based routing statistics}
+\label{sec:collision-statistics}
+
+The graph-partition view says that important pairs should remain in the same routing partition. Direct gradient-based optimization of $\kappa_{ih}=\kappa_{jh}$ is obstructed by the thresholded routing decisions. During training, \quark{} therefore replaces this hard same-partition event with a smooth collision probability while keeping the hard thresholded buckets for the forward pass. For code temperature $\tau>0$, define relaxed bit probabilities from the raw logits:
+\begin{equation}
+p_{ihr}=\sigma\!\left(\frac{z_{ihr}}{\tau}\right).
+\label{eq:bit-prob}
+\end{equation}
+\quark{} specializes the finite-codeword collision construction of Relational Compression~\citep{shulman2026relationalcompression} to attention routing: finite addresses induce equality, and probabilistic assignments relax it into collision. For a fixed token and head, conditionally independent bits define a categorical distribution over complete $b$-bit addresses. Let $x_i=r_i^{(\ell)}$ denote the routing representation from \cref{sec:routing-encoder}. Writing $\mathbf a=(a_0,\ldots,a_{b-1})\in\{0,1\}^b$,
+\begin{equation}
+q_{\theta,h}(\mathbf a\mid x_i)
+= \prod_{r=0}^{b-1}
+  p_{ihr}^{a_r}\left(1-p_{ihr}\right)^{1-a_r}.
+\label{eq:relaxed-code-distribution}
+\end{equation}
+The relaxed router thus defines a distribution over all $K=2^b$ addresses.
+
+For independent codeword draws $Z_i$ and $Z_j$ conditional on their token inputs, complete-code equality has probability
+\begin{align}
+c_{\theta,h}(x_i,x_j)
+&= \Pr\!\left[Z_i=Z_j\mid x_i,x_j\right] \notag\\
+&= \sum_{\mathbf a\in\{0,1\}^b}
+   q_{\theta,h}(\mathbf a\mid x_i)q_{\theta,h}(\mathbf a\mid x_j) \notag\\
+&= \prod_{r=0}^{b-1}
+   \left[p_{ihr}p_{jhr}
+   + (1-p_{ihr})(1-p_{jhr})\right].
+\label{eq:same-bucket}
+\end{align}
+Equivalently, with
+\begin{equation}
+a_{ijhr}
+= p_{ihr}p_{jhr} + (1-p_{ihr})(1-p_{jhr}),
+\label{eq:bit-agreement}
+\end{equation}
+we have
+\begin{equation}
+\log c_{ijh}
+= \sum_{r=0}^{b-1}\log a_{ijhr}.
+\end{equation}
+The factorization evaluates complete-code collision without enumerating all $2^b$ addresses. This probability is also the categorical inner product $\langle q_{\theta,h}(\cdot\mid x_i), q_{\theta,h}(\cdot\mid x_j)\rangle$, an established probability-product kernel~\citep{jebara2004probability}, which \quark{} uses as a differentiable routing statistic.
+
+This stochastic relaxation has the expected hard-routing limit. For nonzero routing logits,
+\begin{equation}
+p_{hr}(x;\tau)=\sigma\!\left(\frac{z_{hr}(x)}{\tau}\right)
+\;\longrightarrow\;
+\ind\!\left[z_{hr}(x)>0\right]
+\quad\text{as }\tau\to 0.
+\end{equation}
+Thus the relaxed complete-code distribution concentrates on the executed hard binary address,
+\begin{equation}
+q_{\theta,\tau,h}(\mathbf a\mid x_i)
+\;\longrightarrow\;
+\ind\!\left[\mathbf a=\mathbf b_{ih}\right].
+\end{equation}
+The collision kernel converges to the exact same-partition relation,
+\begin{equation}
+c_{\theta,\tau,h}(x_i,x_j)
+\;\longrightarrow\;
+\ind\!\left[\mathbf b_{ih}=\mathbf b_{jh}\right].
+\end{equation}
+The collision kernel is therefore a smooth stochastic relaxation of the same partition equality used by \quark{}'s hard sparse execution path.
+
+Averaging over independent population draws reveals the reference collision scale. Let $X,X'\overset{\mathrm{iid}}{\sim}\mu$ and define the aggregate code marginal, which need not factorize across bits,
+\begin{equation}
+q_{\theta,\mu,h}(\mathbf a)
+= \mathbb{E}_{X\sim\mu}
+  \left[q_{\theta,h}(\mathbf a\mid X)\right].
+\end{equation}
+Then
+\begin{equation}
+\mathbb{E}_{X,X'\sim\mu}
+\left[c_{\theta,h}(X,X')\right]
+= \sum_{\mathbf a} q_{\theta,\mu,h}(\mathbf a)^2.
+\end{equation}
+The expected collision probability is therefore the collision statistic underlying order-2 Renyi entropy~\citep{renyi1961measures}:
+\begin{equation}
+H_2\!\left(q_{\theta,\mu,h}\right)
+= -\log\sum_{\mathbf a}q_{\theta,\mu,h}(\mathbf a)^2
+= -\log
+  \mathbb{E}_{X,X'\sim\mu}
+  \left[c_{\theta,h}(X,X')\right].
+\end{equation}
+
+For the code-space reference, \quark{} chooses the uniform distribution $U_K(\mathbf a)=1/K$ over the $K$ nominal addresses. Its Renyi-2 divergence is
+\begin{equation}
+D_2\!\left(q_{\theta,\mu,h}\|U_K\right)
+= \log\!\left(K\sum_{\mathbf a}q_{\theta,\mu,h}(\mathbf a)^2\right)
+= \log
+\frac{
+\mathbb{E}_{X,X'\sim\mu}
+\left[c_{\theta,h}(X,X')\right]
+}{1/K}.
+\end{equation}
+The natural reference collision probability is therefore
+\begin{equation}
+\pi=\frac{1}{K}=2^{-b}.
+\end{equation}
+Independent uniform-code draws collide with probability $\pi$, with collision surprisal $-\log\pi=b\log 2$.
+
+\quark{} applies this reference to task-relevant background relations. Let $p_{\mathrm{bg}}$ denote the background-pair sampling distribution over valid, same-item, non-self pairs $(i,j)$ for which neither direction is teacher-positive, as determined by
+\begin{equation}
+P^{\mathrm{sym}}_{ijh}
+= P_{ijh}\vee P_{jih}.
+\end{equation}
+The background collision statistic is
+\begin{equation}
+c_{\mathrm{bg},h}
+=
+\mathbb{E}_{(i,j)\sim p_{\mathrm{bg}}}
+\left[c_{ijh}\right],
+\end{equation}
+estimated in each sampled item/head by first averaging the relaxed collision probability over sampled background pairs $\mathcal{B}_h$,
+\begin{equation}
+\bar c_{\mathrm{bg},h}
+= \frac{1}{|\mathcal{B}_h|}
+  \sum_{(i,j)\in\mathcal{B}_h} c_{ijh}.
+\end{equation}
+The Renyi-2 identity requires iid draws from a common population. It motivates the reference $1/K$ for \quark{}'s relation-conditioned background statistic, whose log-ratio need not equal the divergence of an aggregate code marginal.
+
+\subsection{Collision-based routing objective}
+\label{sec:joint-objective}
+
+The routing objective combines two complementary requirements: preserving attention-important relations through alignment and suppressing background collisions through uniformity. Both are expressed using the same differentiable collision statistic.
+
+The attention graph supervision in \cref{sec:attention-supervision} yields nonnegative weights $W_{ijh}$ over teacher-positive relations; interpreted as an unnormalized pair distribution $p_W$, these weights specify where co-location should be unsurprising. Alignment minimizes preservation surprisal under that distribution,
+\begin{equation}
+\mathcal{L}_{\mathrm{align}}
+=
+-\frac{\sum_{ij} W_{ijh}\log c_{ijh}}
+        {\sum_{ij} W_{ijh}},
+\label{eq:alignment-loss}
+\end{equation}
+which estimates $\mathbb{E}_{(i,j)\sim p_W}[-\log c_{ijh}]$ for each sampled item/head with positive total weight. Groups without positive edges are excluded from this normalized alignment average.
+
+This logarithmic objective upper-bounds relaxed positive-edge distortion, connecting alignment to direct relation preservation~\citep{shulman2026relationalcompression}. With fixed teacher weights $W_{ijh}\ge0$, $\sum_{ij}W_{ijh}>0$, and finite logits at $\tau>0$, we have $0<c_{ijh}\le1$. The scalar inequality $1-x\le-\log x$ therefore gives
+\begin{equation}
+D_{\mathrm{pos},h}(\theta)
+:= \frac{\sum_{ij}W_{ijh}(1-c_{ijh})}
+        {\sum_{ij}W_{ijh}}
+\le
+\frac{\sum_{ij}W_{ijh}(-\log c_{ijh})}
+     {\sum_{ij}W_{ijh}}
+= \mathcal{L}_{\mathrm{align}}.
+\label{eq:positive-edge-distortion-bound}
+\end{equation}
+Here $D_{\mathrm{pos},h}$ is the expected normalized positive-edge cut weight under independent categorical assignments. In the nonzero-logit hard limit, it converges to the normalized weighted cut of the hard routing partition, whereas logarithmic alignment diverges on separated positive edges. The bound concerns matching bucket IDs. Same-bucket pairs are locally reachable when the attention neighborhood covers all chunks intersecting their bucket. Otherwise, some interactions may be excluded.
+
+To suppress indiscriminate connectivity, the uniformity term penalizes the average background collision probability when it exceeds the reference level $\pi=1/K$:
+\begin{equation}
+\mathcal{L}_{\mathrm{U}}
+= \left[\log\frac{\bar c_{\mathrm{bg},h}}{\pi}\right]_+.
+\label{eq:uniformity-loss}
+\end{equation}
+The logarithm is applied after averaging collision probabilities. The loss is the positive shortfall of aggregate background collision surprisal $-\log \bar c_{\mathrm{bg},h}$ relative to $-\log \pi=b\log 2$.
+
+The per-layer routing objective is
+\begin{equation}
+\mathcal{L}_{\mathrm{routing}}
+=
+\mathcal{L}_{\mathrm{align}}
++ \lambda_{\mathrm{U}}\mathcal{L}_{\mathrm{U}},
+\label{eq:routing-objective}
+\end{equation}
+or, at the expectation level,
+\begin{equation}
+\mathcal{L}_{\mathrm{routing}}
+=
+\underbrace{
+\mathbb{E}_{(i,j)\sim p_W}\!\left[-\log c_{ijh}\right]
+}_{\text{alignment / preservation surprisal}}
++
+\lambda_{\mathrm{U}}
+\underbrace{
+\left[
+\log
+\frac{
+\mathbb{E}_{(i,j)\sim p_{\mathrm{bg}}}\!\left[c_{ijh}\right]
+}{2^{-b}}
+\right]_+
+}_{\text{uniformity / background collision-surprisal deficit}}.
+\label{eq:routing-collision-objective}
+\end{equation}
+The task-level objective is
+\begin{equation}
+\mathcal{L}
+= \mathcal{L}_{\mathrm{task}}
++ \lambda_{\mathrm{routing}}\mathcal{L}_{\mathrm{routing}}.
+\label{eq:total-loss}
+\end{equation}
+
+Within each layer, each loss component is averaged over its eligible item/head groups and is zero if none are eligible. The routing objective is averaged across \quark{} layers. \Cref{alg:quark} summarizes the forward and auxiliary computations for one layer.
+
+\begin{algorithm}[t]
+\caption{One \quark{} layer}
+\label{alg:quark}
+\begin{algorithmic}[1]
+\Require token states $X$, validity mask, shared encoder $E_\theta$, bits $b$, chunk size $C$, radii $(r_-,r_+)$, soft sample target $m_{\mathrm{target}}$
+\State $Q,K,V\gets\operatorname{Project}_{\ell}(X)$
+\Statex \textit{Hard execution path}
+\State $Z\gets E_\theta(Q)$ under evaluation mode and no gradient
+\State $\hat B\gets\ind[Z>0]$; $\kappa\gets\sum_{r=0}^{b-1}2^r\hat B_r$
+\State stably order or group $Q,K,V$ by $\kappa$ independently in each head
+\State split into chunks of length $C$ and attend over $(r_-,r_+)$ neighboring chunks
+\State optionally add global chunk-summary or bucket-summary communication
+\State restore the output to the original token order
+\Statex \textit{Differentiable training path}
+\State $\mathcal{L}_{\mathrm{routing}}\gets 0$
+\If{training}
+    \State sample aligned valid positions $S$ using the soft per-batch target $m_{\mathrm{target}}$
+    \State compute importance weights $R,C,P,H,W$ from sampled $Q_S,K_S$
+    \State $Z_S\gets E_\theta(Q_S)$ with gradients enabled
+    \State compute $c_{ijh}$ using \cref{eq:bit-prob,eq:bit-agreement,eq:same-bucket}
+    \State compute $\mathcal{L}_{\mathrm{routing}}$ using \cref{eq:alignment-loss,eq:uniformity-loss,eq:routing-objective}
+\EndIf
+\State \Return $Y$, $\kappa$, $\mathcal{L}_{\mathrm{routing}}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Adaptive sparsification controller}
+\label{sec:adaptive-sparsification-controller}
+
+\quark{} can optionally adjust $\lambda_{\mathrm{U}}$ with a lightweight utilization controller. The uniformity term measures the instantaneous background collision-surprisal deficit, while the controller adjusts the coefficient of that term according to realized hard-partition utilization. This converts uniformity from a fixed regularizer into an adaptive sparsification curriculum: persistent under-utilization progressively increases the pressure to refine the learned partition, while alignment determines which relationships are most costly to lose during that refinement. For a fixed context length, chunk size $C$, and neighborhood width $R$, the controller can change which token pairs interact without changing the local attention pair budget of the sorted-chunk backend. In practice, the effective bucket count is estimated from hard same-bucket collision rates measured on randomly sampled valid tokens (see \cref{app:controller-estimator}). For each sampled item/head, let $N_{\mathrm{valid}}$ denote the number of valid tokens in the underlying item, excluding padding, and let $p_\kappa$ be the fraction of these tokens assigned to bucket $\kappa$. Define the inverse-Simpson effective bucket count and normalized utilization:
+\begin{equation}
+K_{\mathrm{eff}}
+= \frac{1}{\sum_\kappa p_\kappa^2},
+\qquad
+K_{\max}=\min(2^b,N_{\mathrm{valid}}),
+\qquad
+u_{\mathrm{util}}
+= \frac{K_{\mathrm{eff}}-1}{K_{\max}-1}.
+\label{eq:controller-utilization}
+\end{equation}
+This definition applies to groups with $K_{\max}>1$. The normalization accounts for the fact that $N_{\mathrm{valid}}$ tokens can occupy at most $\min(2^b,N_{\mathrm{valid}})$ distinct buckets. Here $u_{\mathrm{util}}$ and its target are hard-partition utilization settings: they summarize estimated effective bucket occupancy for the current item/head rather than merely counting the fraction of nominal buckets that appear.
+
+At configured intervals, the controller maintains an exponential moving average and updates the uniformity weight in log space,
+\begin{align}
+\bar u_t
+&= \beta_c\bar u_{t-1} + (1-\beta_c)u_{\mathrm{util},t},\\
+\log\lambda_{\mathrm{U}}
+&\leftarrow
+\log\lambda_{\mathrm{U}}
++ \eta_c\left(u_{\mathrm{target}}-\bar u_t\right),
+\label{eq:controller-update}
+\end{align}
+with configured lower and upper bounds on $\lambda_{\mathrm{U}}$. The feedback is endogenous rather than a fixed epoch-based schedule: if utilization remains below the target, the controller increases background-collision pressure; if utilization exceeds the target, it relaxes that pressure. The intended learning dynamic is coarse-to-fine. Relatively weak early sparsification pressure can allow alignment to establish coarse attention/routing structure; persistent under-utilization then raises $\lambda_{\mathrm{U}}$, encouraging partition refinement and suppressing more indiscriminate connectivity. Because routing-loss gradients also shape the routing representations and upstream Transformer states, the model can respond both by refining the router and by reorganizing the attention geometry into a structure that is more compatible with the learned sparse partition. The controller is optional and does not change the definition of the routing objective.
+
+\subsection{Complexity summary}
+\label{sec:complexity}
+
+\Cref{tab:complexity} separates the dense baseline, the local chunk attention kernel, the core sparse path, the sampled training objective, and the two summary communication paths. Variant totals are obtained by summing the rows used by that variant. This separation matters when considering scaling: pure sorted-chunk \quark{} is near-linear up to sorting, global chunk-summary attention is quadratic in the number of chunks, and the projected bucket-summary path replaces chunk-global communication with bucket-level global attention plus per-token summary gathering and projection. The execution variants are described in \cref{sec:hard-execution,app:execution-variants}.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccp{5.4cm}}
+\toprule
+Component & Time & Attention working memory & Comment \\
+\midrule
+Dense attention
+& $\mathcal{O}(Hn^2d_h)$
+& $\mathcal{O}(Hn^2)$
+& Memory shown for a materialized dense score matrix. \\
+Dense attention within neighboring chunks
+& $\mathcal{O}(HnRCd_h)$
+& $\mathcal{O}(HnRC)$
+& Local dense kernel over $R$ chunks per query chunk. \\
+Routing encoder
+& $\mathcal{O}(n\,\mathrm{cost}(E_\theta))$
+& $\mathcal{O}(Hnb)$
+& Shared across layers; linear in $n$. \\
+Sort + local chunks
+& $\mathcal{O}(Hn\log n + HnRCd_h)$
+& $\mathcal{O}(HnRC)$
+& $C$ and $R=1+r_-+r_+$ are fixed. \\
+Sampled routing loss
+& $\mathcal{O}(Hm^2d_h+Hm^2b)$
+& $\mathcal{O}(Hm^2b)$
+& Materializes pairwise bit agreements for the realized sample size $m$. \\
+Global chunk summaries
+& $\mathcal{O}(HM^2d_h)$
+& $\mathcal{O}(HM^2)$
+& $M=\lceil n/C\rceil$ sorted chunks attend globally. \\
+Projected bucket summaries
+& $\mathcal{O}(H(n+\sum_\kappa M_\kappa^2+K^2)d_h+Hnd_h^2)$
+& $\mathcal{O}(H((n+K)d_h+\sum_\kappa M_\kappa^2+K^2))$
+& Chunk summaries aggregate within active buckets, bucket summaries attend globally, and the gathered contexts are projected per token. \\
+\bottomrule
+\end{tabular}}
+\caption{Asymptotic costs for a context of $n$ tokens, $H$ heads, head width $d_h$, $b$ routing bits, $K=2^b$ buckets, chunk length $C$, $M=\lceil n/C\rceil$ chunks, $M_\kappa$ sorted chunks touched by bucket $\kappa$ per head, chunk-neighborhood size $R$, and realized auxiliary sample size $m$ for that context, not the soft per-batch target $m_{\mathrm{target}}$. Projection, feed-forward, pooling, and broadcast costs common to the variants are omitted.}
+\label{tab:complexity}
+\end{table}
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Structured sparse attention}
+Structured sparse attention methods reduce the quadratic attention matrix with predetermined factorizations, windows, or sparse interaction patterns~\citep{child2019sparse,beltagy2020longformer,zaheer2020bigbird}. Exphormer applies a closely related idea to graphs: graph edges provide the local structure, while sparse expander and global connections supply longer-range communication~\citep{shirzad2023exphormer}. These methods can be viewed as sparse interaction graphs whose connectivity is specified largely before seeing the current content. For a content-based operator such as self-attention, however, specifying the sparse pattern a priori can limit long-context pooling, since reachable interactions are fixed before the input-specific relevance structure is known~\citep{roy2021routing}. Wang et al. explicitly study sparse self-attention in graph terms and analyze the trade-off between interaction-graph connectivity and computational complexity~\citep{wang2022densegraph}. This graph view is a useful precedent for \quark{}, although their sparse graph design and objective are different. The broader efficient-Transformer literature is much larger than these representative examples~\citep{tay2022efficient}.
+
+\paragraph{Content-adaptive sparse attention and learned routing}
+Reformer is the closest execution precedent: it applies locality-sensitive hashing to queries and keys, sorts tokens by hash bucket, and attends within local chunks~\citep{kitaev2020reformer}. Routing Transformer instead uses online $k$-means to route tokens to content-dependent clusters~\citep{roy2021routing}. Sparse Sinkhorn Attention learns block orderings for local attention~\citep{tay2020sinkhorn}, while SMYRF uses asymmetric transformations and hashing to form balanced query--key clusters~\citep{daras2020smyrf}. Learning-to-Hash Attention (LHA) trains separate query and key hash functions for hard sparse routing jointly with the task model, using an auxiliary KL-divergence loss with bucket-wise attention-utility targets~\citep{sun2022sparse}. In the \href{https://github.com/Edward-Sun/Learning-to-Hash-Attention/tree/630482b00260902e8bcfc3e42fba24edd27f9c70/jax_attention/lha_transformer}{released implementation}, query and key representations are detached both at the inputs to the hash networks and when constructing utility targets. HashAttention and HATA learn binary query/key representations for Hamming-space top-$k$ retrieval in pretrained models~\citep{desai2024hashattention,gong2025hata}. BTHA combines block routing with fine-grained Hamming-space retrieval using hashes trained offline from dense-attention relevance~\citep{liu2026btha}. SOCKET uses soft probabilistic LSH collision evidence as an inference-time key-ranking statistic rather than as a learned partition objective~\citep{joshi2026socket}.
+
+SPARSEK Attention trains a scoring function with a differentiable relaxation of hard top-$k$ key--value selection~\citep{lou2024sparser}, while SeerAttention learns block-level sparsity from dense-attention supervision~\citep{gao2024seerattention}. DeepSeek Sparse Attention first trains an attention-supervised top-$k$ indexer, followed by continued training of the sparse model and indexer~\citep{deepseek2025v32}. Natively trained block-sparse systems such as MoBA and Native Sparse Attention further show that content-dependent sparse patterns can be integrated into large long-context models~\citep{lu2025moba,yuan2025native}. Latent Sparse Attention learns a semantic space for key clustering and query-dependent cluster retrieval, with distilled and native variants and a hierarchical search option~\citep{kubicek2026latent}. SSA provides independent evidence for a related co-adaptation principle: aligning full- and sparse-attention outputs can make the dense-attention representation more compatible with sparse execution~\citep{shen2026ssa}. \quark{} instead uses a shared routing encoder to assign one query-derived binary address per token and head, organizing a hard partition for sparse execution. Its complete-code collision objective combines weighted alignment of attention-important pairs with relation-conditioned background uniformity. Auxiliary gradients reach upstream representations through sampled routing inputs while the attention teacher remains detached.
+
+\paragraph{Kernel, low-rank, and inducing-point attention}
+Linear Transformer rewrites attention using kernel feature maps and associativity~\citep{katharopoulos2020transformers}; Performer approximates the softmax kernel with positive orthogonal random features~\citep{choromanski2021rethinking}; and Efficient Attention changes the order of matrix multiplication under suitable normalizations~\citep{shen2021efficient}. Set Transformer uses learned inducing points to reduce the cost of permutation-invariant set attention~\citep{lee2019set}. These methods preserve broad or global interaction through an approximate operator rather than explicitly learning a hard partition. They therefore form useful baselines with a different approximation bias.
+
+\paragraph{Differentiable graph partitioning}
+Graph partitioning is combinatorial, so learning-based partitioners often replace discrete cut objectives with differentiable surrogates. GAP trains a neural model with a differentiable partitioning loss and generalizes partition prediction to unseen graphs~\citep{nazi2019gap}. More recent probabilistic-cut formulations similarly replace hard graph-cut objectives with differentiable relaxations suitable for gradient optimization~\citep{ghriss2026probabilistic}. \quark{} uses the same broad strategy of training an encoder to produce solutions to a discrete partitioning problem, but the graph being partitioned is the model's own learned attention-interaction graph rather than a fixed external input graph. The executed object is a hard routing partition that directly controls sparse attention execution. The differentiable surrogate is not a classical balanced MinCut or Normalized-Cut objective; it is the complete-code collision probability induced by stochastic relaxed binary routing. Probability-product kernels and R{\'e}nyi collision statistics are established tools~\citep{jebara2004probability,renyi1961measures}. Relational Compression develops finite-codeword collision as a mechanism for preserving relations in constrained representations~\citep{shulman2026relationalcompression}. \quark{} specializes this construction to attention-derived positive relations, relation-conditioned background uniformity, and hard sparse-attention execution. The alignment--uniformity terminology also echoes Wang and Isola~\citep{wang2020alignment}, although their quantities are defined over continuous representation geometry rather than stochastic discrete-code collisions.
+
+\paragraph{Graph Transformers}
+Graph Transformers provide the broader architectural context for our graph-based evaluation, combining attention with graph structural information through positional encodings, tokenization, or sparse interaction patterns~\citep{yuan2026graphtransformersurvey}.
+Graphormer, SAN, and TokenGT demonstrate that global attention can be effective on graphs when supplied with suitable structural information or tokenization~\citep{ying2021graphormer,kreuzer2021rethinking,kim2022tokengt}. GraphGPS combines local message passing, positional or structural encodings, and a global attention module~\citep{rampasek2022gps}. Exphormer replaces dense global attention with sparse expander and virtual-node connections~\citep{shirzad2023exphormer}, while NodeFormer uses kernelized Gumbel--Softmax to learn scalable latent all-pair structure~\citep{wu2022nodeformer}.
+
+
+
+\section{Experiments}
+\label{sec:experiments}
+
+\quark{} is designed as a general-purpose attention mechanism for Transformer architectures across data modalities. We evaluate it here in controlled graph settings rather than as a graph-specific architecture. Graphs provide variable-length contexts without requiring a privileged sequence or grid ordering. Training models from scratch avoids confounding factors associated with pretraining. The \quark{} implementation uses standard sorting and attention primitives without custom fused kernels, so hardware-specific optimizations may improve its practical efficiency. Across MalNetTiny graph classification, OGBN-Products node classification, and OpenABC-D design-holdout regression, we compare task performance and computational cost across representative sparse or approximate attention baselines. Targeted routing diagnostics, controller-target sweeps, and execution-backend ablations further examine the learned partitions and their practical trade-offs. Evaluation is restricted to non-causal graph settings; methods requiring causal decoding, spatial windows, or pretrained key--value caches fall outside the scope of this initial study.
+The experimental code is available at \href{https://github.com/yaniv-shulman/quark-attention}{\nolinkurl{github.com/yaniv-shulman/quark-attention}}.
+
+\subsection{Datasets and tasks}
+\label{sec:datasets}
+
+\paragraph{MalNetTiny}
+MalNet is a large graph collection derived from malicious-software function-call graphs~\citep{freitas2021malnet}; MalNetTiny provides a tractable official subset for graph classification. We use the official train/validation/test split. Node inputs contain simple directed-degree statistics and a 16-step random-walk structural encoding. The task metric is graph-classification accuracy.
+
+\paragraph{OGBN-Products}
+OGBN-Products is an Amazon product co-purchasing network from the Open Graph Benchmark~\citep{hu2020ogb}. Its single undirected graph has $2.45$M product nodes and $61.86$M edges; nodes use 100-dimensional PCA-reduced bag-of-words product-description features, and the task predicts one of 47 top-level product categories. We use OGB's sales-rank split, which assigns the top 8\% of products to training, the next 2\% to validation, and the remainder to test. The task metric is node-classification accuracy.
+
+\paragraph{OpenABC-D}
+Given a source circuit's initial And-Inverter Graph and a synthesis recipe, we predict the optimized node count and delay~\citep{chowdhury2021openabc}. The design-holdout split keeps all recipes for a named source circuit together, so validation and test use circuit designs not seen during training.
+
+\begin{table}[t]
+\centering
+\fontsize{6}{7.2}\selectfont
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\linewidth}{@{}l*{4}{>{\raggedright\arraybackslash}X}>{\raggedright\arraybackslash}p{3.4cm}@{}}
+\toprule
+Dataset & Prediction level & Primary metric & Structural input & Protocol & Context nodes (mean / max) \\
+\midrule
+MalNetTiny & Graph classification & Accuracy $\uparrow$ & Degree features + 16-step RW encoding & Official split; three seeds & Train: $1\,392 / 4\,994$\newline Test: $1\,467 / 4\,994$ \\
+\addlinespace[3pt]
+OGBN-Products & Node classification & Accuracy $\uparrow$ & 100-d text features + GCN & Sales-rank split; controller sweep + three-seed comparison & Train: $138\,180 / 157\,025$\newline Test: $81\,693 / 113\,222$ \\
+\addlinespace[3pt]
+OpenABC-D & Graph regression & Normalized MAE $\downarrow$ & Basic topological encoding & Design-holdout split; three seeds & Train: $27\,398 / 124\,522$\newline Test: $79\,204 / 139\,719$ \\
+\bottomrule
+\end{tabularx}
+\caption{Controlled graph benchmarks in the study. Context lengths are unpadded nodes per attention input; Products values are approximate.}
+\label{tab:datasets}
+\end{table}
+
+\subsection{Evaluation setup}
+\label{sec:evaluation-setup}
+
+Within each benchmark, all methods are trained from scratch using the same input features, backbone, task head, and training protocol. The attention mechanism and its method-specific parameters are the controlled differences. The baselines are random-hash LSH/Reformer~\citep{kitaev2020reformer}, FAVOR+ Performer~\citep{choromanski2021rethinking}, deterministic ELU+1 Linear Transformer~\citep{katharopoulos2020transformers}, factorized Efficient Attention~\citep{shen2021efficient}, and ISAB~\citep{lee2019set}. Main benchmark tables report task metrics as median (min, max) over three seeds. Runtime is reported using the dataset-specific units indicated in each table. Peak memory is the largest allocated GPU memory across runs. In result tables, $\uparrow$ and $\downarrow$ mark metrics where higher or lower values are preferred. Unlabeled diagnostic quantities are descriptive rather than strictly ordered. Model dimensions, optimizer settings, batching, dataset-specific validation protocols, \quark{} routing settings, and diagnostic definitions are given in \cref{app:experimental-details}.
+
+In graph learning, node-level permutation equivariance yields graph-level invariance when paired with an invariant readout. Given equivariant input representations, \quark{}'s learned routing assignments and collision kernel are compatible with permutation equivariance. However, within-bucket ordering can affect attention neighborhoods, so the current sorted-chunk \quark{} and Reformer-style hash-sorted backends do not guarantee this property. Permutation-equivariant sparse execution retaining \quark{}'s learned routing formulation is a possible future direction.
+
+\subsection{MalNetTiny results}
+\label{sec:malnet-results}
+
+\quark{} achieves the strongest task accuracy in the controlled MalNetTiny comparison (\cref{tab:malnet-main-results}), with a median test advantage of $5.0$ percentage points over the strongest baseline. Separate routing diagnostics and backend ablations are reported in \cref{sec:malnet-quark-ablations}.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Method & Params (M) $\downarrow$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Train s/epoch $\downarrow$ & Val. s/pass $\downarrow$ & Peak alloc. GiB $\downarrow$ \\
+\midrule
+LSH / Reformer & 2.64 & 0.816 (0.804, 0.822) & 0.772 (0.769, 0.793) & 41.28 & 1.80 & 2.36 \\
+Performer & 3.16 & 0.808 (0.782, 0.828) & 0.775 (0.766, 0.776) & 74.08 & 3.34 & 3.07 \\
+Linear Transformer & 3.16 & 0.838 (0.826, 0.842) & 0.792 (0.789, 0.805) & 24.31 & 1.07 & 1.72 \\
+Efficient Attention & 3.16 & 0.852 (0.842, 0.866) & 0.813 (0.805, 0.841) & 21.02 & 0.86 & 1.28 \\
+ISAB & 7.94 & 0.836 (0.828, 0.852) & 0.812 (0.793, 0.816) & 22.46 & 0.66 & 1.35 \\
+\quark{} chunk summaries + controller & 3.30 & \textbf{0.890 (0.876, 0.896)} & \textbf{0.863 (0.841, 0.869)} & 54.66 & 1.57 & 2.50 \\
+\bottomrule
+\end{tabular}}
+\caption{MalNetTiny graph-classification results. Accuracy is reported as median (min, max) over three seeds. Runtime columns report median training seconds per epoch and validation seconds per full pass. Peak allocated memory is the maximum across seeds.}
+\label{tab:malnet-main-results}
+\end{table}
+
+\subsection{OpenABC-D results}
+\label{sec:openabcd-results}
+
+OpenABC-D tests generalization to held-out designs whose graphs are larger than those used for training and validation (\cref{tab:datasets,app:openabcd-protocol}). For each seed, we compute normalized MAE by dividing the evaluation-set MAE for each target by that target's training-set standard deviation and averaging the two ratios. \quark{} achieves the lowest median aggregate normalized validation and test error, as well as the best median node-count error (\cref{tab:openabcd-main-results}). The improvement is not uniform across targets: Efficient Attention gives lower delay error. The aggregate result thus favors learned routing without establishing per-target dominance. Per training step, \quark{} is slower than LSH and ISAB but faster than Performer. These results support learned routing beyond graph classification, under both structural and graph-size distribution shifts.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+Method & Params (M) $\downarrow$ & Val. norm. MAE $\downarrow$ & Test norm. MAE $\downarrow$ & Node MAE $\downarrow$ & Delay MAE $\downarrow$ & Train s/100 steps $\downarrow$ & Val. s/pass $\downarrow$ & Peak alloc. GiB $\downarrow$ \\
+\midrule
+LSH / Reformer & 2.67 & 0.327 (0.267, 0.468) & 1.312 (0.988, 1.526) & 31\,538 (27\,784, 38\,122) & 25\,833 (15\,810, 28\,777) & 85.5 & 428 & 7.70 \\
+Performer & 3.19 & 0.404 (0.367, 0.502) & 1.248 (1.221, 1.626) & 26\,097 (24\,169, 40\,464) & 29\,836 (27\,010, 30\,796) & 160.6 & 842 & 10.16 \\
+Linear Transformer & 3.19 & 0.397 (0.391, 0.458) & 1.491 (1.223, 1.552) & 32\,241 (25\,494, 36\,181) & 31\,604 (27\,621, 32\,610) & 51.5 & 276 & 5.60 \\
+Efficient Attention & 3.19 & 0.369 (0.300, 0.389) & 1.268 (0.914, 1.598) & 36\,726 (23\,024, 38\,723) & \textbf{19\,354 (17\,057, 31\,207)} & 52.0 & 255 & 4.14 \\
+ISAB & 7.98 & 0.420 (0.300, 0.487) & 1.201 (1.069, 1.519) & 27\,200 (26\,132, 39\,707) & 26\,148 (19\,719, 27\,041) & 90.4 & 216 & 3.56 \\
+\quark{} chunk summaries & 3.34 & \textbf{0.256 (0.243, 0.256)} & \textbf{1.064 (0.970, 1.260)} & \textbf{24\,450 (20\,004, 27\,416)} & 22\,080 (19\,302, 30\,081) & 101.4 & 381 & 8.17 \\
+\bottomrule
+\end{tabular}}
+\caption{OpenABC-D design-holdout graph-regression results. Lower is better for task-error columns. Normalized MAE is averaged across normalized node-count and delay targets. Task metrics are median (min, max) over three seeds. Training time is in seconds per 100 optimizer steps, excluding validation. Training times are medians over runs. Validation time is in seconds per full pass. Peak allocated memory is the maximum across seeds.}
+\label{tab:openabcd-main-results}
+\end{table}
+
+\subsection{OGBN-Products results}
+\label{sec:products-results}
+
+LSH gives the strongest validation and test accuracy on Products (\cref{tab:products-main-results}). \quark{} outperforms the tested linear, factorized, random-feature, and inducing-point alternatives, but does not improve on random hashing in this setting. The advantage of learned routing on the other two benchmarks is therefore not universal.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Method & Params (M) $\downarrow$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Train s/epoch $\downarrow$ & Val. s/pass $\downarrow$ & Peak alloc. GiB $\downarrow$ \\
+\midrule
+LSH / Reformer & 2.67 & \textbf{0.9079 (0.9075, 0.9082)} & \textbf{0.7482 (0.7467, 0.7488)} & 6\,397 & 348 & 8.82 \\
+Performer & 3.20 & 0.9008 (0.8996, 0.9014) & 0.7075 (0.7035, 0.7078) & 11\,690 & 621 & 11.64 \\
+Linear Transformer & 3.20 & 0.9075 (0.9070, 0.9078) & 0.7320 (0.7295, 0.7324) & 3\,844 & 192 & 5.15 \\
+Efficient Attention & 3.20 & 0.9059 (0.9049, 0.9064) & 0.7242 (0.7198, 0.7275) & 4\,629 & 249 & 4.49 \\
+ISAB & 7.95 & 0.9060 (0.9056, 0.9066) & 0.7252 (0.7233, 0.7281) & 8\,392 & 235 & 3.95 \\
+\quark{} chunk summaries + controller & 3.35 & 0.9065 (0.9062, 0.9066) & 0.7407 (0.7388, 0.7421) & 8\,233 & 299 & 9.47 \\
+\bottomrule
+\end{tabular}}
+\caption{OGBN-Products sampled node-classification results under the 13-epoch protocol. Rows report median (min, max) task accuracy over three seeds, median training seconds per epoch and validation seconds per full pass, and maximum peak allocation.}
+\label{tab:products-main-results}
+\end{table}
+
+\subsection{Cross-benchmark summary}
+\label{sec:cross-benchmark-summary}
+
+\Cref{tab:cross-benchmark-scores,fig:cross-benchmark-scores} summarize task quality and resource efficiency without combining them into an overall ranking. For each metric and dataset $d$, let $x_{m,d}$ denote the reported value for method $m$, with $x_d^{\min}=\min_m x_{m,d}$ and $x_d^{\max}=\max_m x_{m,d}$. We normalize by
+\begin{equation}
+s_{m,d}=\begin{cases}
+\dfrac{x_{m,d}-x_d^{\min}}{x_d^{\max}-x_d^{\min}}, & \text{higher is better},\\[4pt]
+\dfrac{x_d^{\max}-x_{m,d}}{x_d^{\max}-x_d^{\min}}, & \text{lower is better},
+\end{cases}
+\qquad
+\bar s_m=\frac{1}{3}\sum_d s_{m,d},
+\label{eq:cross-benchmark-normalization}
+\end{equation}
+assigning $s_{m,d}=0.5$ if all methods tie. Task quality uses median test accuracy or normalized test MAE. Efficiency uses the reported training time (per 100 optimizer steps for OpenABC-D and per epoch otherwise) and peak allocated memory. Each dataset contributes equally. \quark{} has the strongest aggregate task quality, while other methods offer training-time or memory advantages.
+
+\begin{table}[t]
+\centering
+\small
+\input{graphics/cross_benchmark_scorecard.tex}
+\caption{Cross-benchmark scores: equal-weight averages of independently min--max-normalized metrics from the three main results tables. Higher scores are better within each dimension; no overall score is formed.}
+\label{tab:cross-benchmark-scores}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth,keepaspectratio]{cross_benchmark_scores}
+\caption{Pairwise comparisons of the cross-benchmark scores in \cref{tab:cross-benchmark-scores}. Each point represents an attention method. Panels compare task quality with memory efficiency (a) and training-time efficiency (b), and the two efficiency scores with each other (c). Scores are normalized within each dataset and averaged equally across benchmarks. Higher is better on both axes.}
+\label{fig:cross-benchmark-scores}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{MalNetTiny \quark{} routing diagnostics and ablations}
+\label{sec:malnet-quark-ablations}
+
+The routing diagnostics use the preprocessing and batching described in \cref{app:malnet-protocol}.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Diagnostic & \quark{} $u_{\mathrm{target}}=0.02$ & \quark{} $u_{\mathrm{target}}=0.05$ & \quark{} $u_{\mathrm{target}}=0.10$ & \quark{} $u_{\mathrm{target}}=0.25$ & LSH / Reformer \\
+\midrule
+Validation / test accuracy $\uparrow$ & 0.884 / 0.859 & \textbf{0.902 / 0.885} & 0.876 / 0.839 & 0.864 / 0.824 & 0.806 / 0.765 \\
+Positive-edge fraction & 0.111 & 0.101 & 0.152 & 0.158 & 0.198 \\
+Teacher effective attended-key fraction & 0.350 & 0.340 & 0.473 & 0.472 & 0.940 \\
+Maximum received-attention share & 0.234 & 0.255 & 0.172 & 0.155 & 0.023 \\
+Largest positive component fraction & 0.828 & 0.797 & 0.896 & 0.915 & 0.624 \\
+Positive hard same-bucket rate & 0.960 & 0.830 & 0.464 & 0.261 & 0.824 \\
+Same-bucket pair-fraction baseline & 0.837 & 0.646 & 0.261 & 0.151 & 0.346 \\
+Same-bucket attention-mass lift & 1.078 & 1.147 & 1.434 & 1.416 & 2.130 \\
+Top-1 same-bucket lift & 1.089 & 1.175 & 1.640 & 1.599 & 2.764 \\
+Simpson effective bucket count & 1.330 & 2.007 & 4.497 & 8.579 & 3.368 \\
+Maximum bucket occupancy fraction & 0.887 & 0.744 & 0.396 & 0.263 & 0.482 \\
+\bottomrule
+\end{tabular}}
+\caption{Targeted MalNetTiny routing diagnostics for \quark{} and LSH. Diagnostic values are averaged over eight layers and 50 measurements taken at 20-optimizer-step intervals near the end of training. Task metrics report the validation-selected checkpoint. The \quark{} columns report automatic uniformity-controller target-utilization ablations. Lift values are normalized by each method's own same-bucket pair-fraction baseline, so they should be read relative to the routing budget. \quark{} uses 32 nominal buckets and LSH uses 128 nominal buckets (\cref{app:malnet-protocol}).}
+\label{tab:malnet-routing-diagnostics}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth,keepaspectratio]{malnet_tiny_quark_lsh_diagnostics_dynamics}
+\caption{MalNetTiny diagnostic dynamics for four \quark{} controller targets and LSH. Routing diagnostics are measured at 20-optimizer-step intervals, averaged across eight layers at each measurement, and lightly smoothed for display. Validation accuracy is measured once per epoch. The teacher effective attended-key fraction uses the inverse-Simpson effective key count of the received row-attention mass, normalized by the number of valid sampled keys.}
+\label{fig:malnet-routing-dynamics}
+\end{figure}
+
+The controller-target sweep reveals a preservation--utilization trade-off (\cref{tab:malnet-routing-diagnostics,fig:malnet-routing-dynamics}). Higher targets broaden effective bucket use but colocate fewer teacher-positive pairs. The target of $0.05$ used in the main comparison gives the highest validation and test accuracy in the sweep. The lowest target preserves nearly all positives but leaves most pairs colocated, while targets above $0.05$ give lower accuracy despite stronger relative collision lift.
+
+LSH and \quark{} at $0.05$ colocate a similar share of their teacher-positive pairs. LSH has stronger collision enrichment than all tested \quark{} settings, yet lower task accuracy. The teacher geometry offers a complementary distinction: \quark{} has more concentrated attention and a sparser positive graph, but its largest positive component still contains most sampled tokens. The learned structure is therefore not merely a collection of isolated high-attention pairs. These diagnostics use each model's own teacher and same-bucket baseline, so stronger relative enrichment need not imply greater absolute retention of important relations. They do not isolate the effect of routing-loss gradients on attention geometry or accuracy.
+
+Retained dense-attention mass also has a theoretical motivation. SSA bounds sparse/full output error in terms of discarded dense-attention mass when sparse attention retains and renormalizes a subset of full-attention interactions~\citep{shen2026ssa}. This supports the diagnostic for \quark{}'s restricted-and-renormalized attention component. Preserving high-attention connectivity thus tracks a quantity associated with approximation error, without making collision lift alone a task-quality guarantee.
+
+The primary experiments use sorted chunks with global chunk summaries (\cref{sec:hard-execution}). A targeted MalNetTiny ablation (\cref{tab:malnet-quark-ablations}) shows that pure sorted-chunk routing achieves similar task quality with lower computational cost, while projected bucket summaries provide no improvement in median test accuracy over the primary backend.
+
+With the same backend and training settings, we detach the sampled routing inputs to block auxiliary gradients into the Transformer while still training the routing encoder alongside the task model. Detaching shortens training by about 18\%, with similar median test accuracy and differences in both directions across seeds (\cref{tab:malnet-gradient-ablation}). Auxiliary routing gradients can directly shape the attention projections, but these results suggest that the Transformer can also adapt to sparse routing without that feedback.
+
+To isolate the value of learning the encoder, we keep the sampled inputs detached in both variants and freeze the encoder at its random initialization in one. The frozen encoder still assigns buckets from the current query representations. Learning the encoder improves test accuracy on all three seeds and raises median test accuracy from 83.1\% to 86.0\% (\cref{tab:malnet-gradient-ablation}).
+
+\begin{table}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & \multicolumn{4}{c}{Validation / test accuracy (\%) $\uparrow$} & & \\
+\cmidrule(lr){2-5}
+Encoder / inputs & Seed 52 & Seed 53 & Seed 54 & Median & Train s/epoch $\downarrow$ & Peak GiB $\downarrow$ \\
+\midrule
+Learned / attached & 89.6 / 86.3 & 89.0 / 86.9 & 87.6 / 84.1 & 89.0 / 86.3 & 54.66 & 2.50 \\
+Learned / detached & 88.0 / 86.1 & 89.6 / 84.9 & 90.2 / 86.0 & 89.6 / 86.0 & 44.59 & 2.43 \\
+Frozen / detached & 87.8 / 83.1 & 86.4 / 83.3 & 84.2 / 80.1 & 86.4 / 83.1 & 43.69 & 2.43 \\
+\bottomrule
+\end{tabular}
+\caption{MalNetTiny routing ablations with global chunk summaries. Training time is the median across seeds, and peak allocated GPU memory is the maximum.}
+\label{tab:malnet-gradient-ablation}
+\end{table}
+
+The matched diagnostic runs show how the routing variants diverge during training (\cref{fig:malnet-routing-ablation-dynamics}). The learned encoders follow similar positive-pair co-location trajectories with or without auxiliary gradients into the Transformer. The frozen encoder uses more effective buckets, but by late training its positive-pair co-location rate falls below its overall same-bucket pair fraction. Both learned variants retain more of their own teacher's attention mass at essentially the same direct-pair coverage (\cref{tab:malnet-routing-ablation-diagnostics}).
+
+\begin{table}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Encoder / inputs & Eff. buckets & \shortstack{Positive-pair\\co-location} & \shortstack{Same-bucket\\pair fraction} & \shortstack{Direct\\pair fraction} & \shortstack{Retained\\mass} & Mass lift \\
+\midrule
+Learned / attached & 2.007 & 0.830 & 0.646 & 0.125 & 0.128 & 1.040 \\
+Learned / detached & 2.151 & 0.834 & 0.611 & 0.125 & 0.132 & 1.077 \\
+Frozen / detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
+\bottomrule
+\end{tabular}
+\caption{Late-training MalNetTiny routing diagnostics from runs separate from the performance runs in \cref{tab:malnet-gradient-ablation}. The learned-attached row reuses the target-$0.05$ run from \cref{tab:malnet-routing-diagnostics}. Values average the last 50 measurements across eight layers. Direct pair fraction, retained mass, and mass lift describe token-to-token attention in the local chunk windows, excluding summary communication.}
+\label{tab:malnet-routing-ablation-diagnostics}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth,keepaspectratio]{malnet_tiny_routing_ablation_dynamics}
+\caption{MalNetTiny routing dynamics for learned and frozen encoders with attached or detached routing inputs. Routing diagnostics are measured every 20 optimizer steps, averaged across eight layers, and lightly smoothed for display. Validation accuracy is measured once per epoch.}
+\label{fig:malnet-routing-ablation-dynamics}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{OGBN-Products \quark{} routing diagnostics and controller-target ablation}
+\label{sec:products-quark-ablations}
+
+The controller-target sweep uses the 10-epoch Products protocol and validation-based checkpoint selection (\cref{tab:products-controller-sweep}). Its utilization EMA closely follows the requested targets, showing that the controller changes the realized hard-partition operating point. The upper-bound difference at the strongest target is documented in \cref{app:products-protocol}.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{0.55\linewidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+$u_{\mathrm{target}}$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Final utilization EMA & Final $\lambda_{\mathrm{U}}$ \\
+\midrule
+0.0150 & 0.9044 & 0.7392 & 0.0149 & 0.654 \\
+\textbf{0.0250} & \textbf{0.9053} & \textbf{0.7413} & 0.0242 & 0.662 \\
+0.0375 & 0.9049 & 0.7399 & 0.0374 & 0.698 \\
+0.0500 & 0.9041 & 0.7369 & 0.0493 & 0.717 \\
+0.1000 & 0.9033 & 0.7385 & 0.1008 & 1.326 \\
+0.2000 & 0.9039 & 0.7387 & 0.1948 & 10.862 \\
+\bottomrule
+\end{tabular}}
+\caption{OGBN-Products automatic-uniformity controller-target sweep. Task metrics use the validation-selected checkpoint. Final utilization and $\lambda_{\mathrm{U}}$ are descriptive controller states, not ordered performance metrics.}
+\label{tab:products-controller-sweep}
+\end{table}
+
+The best validation-selected setting is $u_{\mathrm{target}}=0.025$, which is used in the 13-epoch comparison (\cref{tab:products-main-results}). Stronger pressure expands effective bucket use without improving task quality.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+Diagnostic & \quark{} $0.015$ & \quark{} $0.025$ & \quark{} $0.0375$ & \quark{} $0.05$ & \quark{} $0.10$ & \quark{} $0.20$ & LSH / Reformer \\
+\midrule
+Validation / test accuracy $\uparrow$ & 0.9044 / 0.7392 & 0.9053 / 0.7413 & 0.9049 / 0.7399 & 0.9041 / 0.7369 & 0.9033 / 0.7385 & 0.9039 / 0.7387 & \textbf{0.9072 / 0.7452} \\
+Positive-edge fraction & 0.176 & 0.229 & 0.243 & 0.217 & 0.124 & 0.188 & 0.117 \\
+Teacher effective attended-key fraction & 0.486 & 0.652 & 0.689 & 0.635 & 0.309 & 0.484 & 0.910 \\
+Maximum received-attention share & 0.045 & 0.030 & 0.029 & 0.036 & 0.090 & 0.103 & 0.002 \\
+Largest positive component fraction & 0.958 & 0.957 & 0.969 & 0.956 & 0.901 & 0.931 & 1.000 \\
+Positive hard same-bucket rate & 0.678 & 0.674 & 0.590 & 0.445 & 0.188 & 0.068 & 0.136 \\
+Hard same-bucket pair-fraction baseline & 0.475 & 0.495 & 0.421 & 0.237 & 0.035 & 0.017 & 0.033 \\
+Same-bucket attention-mass lift & 2.663 & 3.548 & 4.137 & 4.798 & 6.669 & 7.203 & 6.479 \\
+Top-1 same-bucket lift & 2.850 & 3.936 & 4.604 & 5.539 & 7.832 & 9.197 & 17.488 \\
+Actual-selected attention-mass lift & 3.342 & 3.676 & 3.941 & 4.217 & 4.440 & 4.180 & 7.394 \\
+Simpson effective bucket count & 16.280 & 25.773 & 39.125 & 52.005 & 103.399 & 198.222 & 76.069 \\
+Maximum bucket occupancy fraction & 0.550 & 0.568 & 0.492 & 0.325 & 0.126 & 0.070 & 0.106 \\
+\bottomrule
+\end{tabular}}
+\caption{Targeted OGBN-Products routing diagnostics for \quark{} controller targets and LSH. Diagnostic values are averaged over eight layers and ten measurements taken at 1,000-optimizer-step intervals near the end of training. Task metrics report the validation-selected checkpoint. Same-bucket lifts use each method's hard same-bucket pair fraction, while actual-selected lifts use its reachable-pair fraction. \quark{} uses $2^{10}=1\,024$ nominal binary addresses and LSH uses a $[64,64]$ factorized, 4\,096-bucket hash space.}
+\label{tab:products-routing-diagnostics}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth,keepaspectratio]{products_quark_lsh_diagnostics_dynamics}
+\caption{OGBN-Products diagnostic dynamics for six \quark{} controller targets and LSH. Routing diagnostics are measured at 1,000-optimizer-step intervals, averaged across eight layers at each measurement, and lightly smoothed for display. Validation accuracy is measured once per epoch.}
+\label{fig:products-routing-dynamics}
+\end{figure}
+
+\Cref{tab:products-routing-diagnostics,fig:products-routing-dynamics} extend the MalNetTiny findings to larger sampled Products contexts. Higher targets again trade positive-edge retention for broader utilization, but greater collision enrichment does not identify the best task setting. At the selected target, \quark{} retains more teacher-positive pairs than LSH, whereas LSH has substantially stronger top-1 collision and actual-selected attention-mass lift, together with the best accuracy in this diagnostic comparison. Thus positive same-bucket retention alone is also insufficient to predict task quality.
+
+The teacher geometry differs alongside the routing map. LSH distributes received attention more diffusely and its largest positive component spans almost all sampled tokens, whereas \quark{} has more concentrated attention. LSH's task advantage here contrasts with MalNetTiny, so neither geometry is universally preferable. The jointly varying teacher and routing statistics are consistent with co-adaptation, but this comparison does not isolate its causal contribution. Routing fidelity must therefore be interpreted relative to the learned attention geometry and downstream task, not as a standalone ranking of model quality.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Rather than treating sparse attention as a fixed connectivity rule or an approximation to every dense attention score, this work asks whether the relationships that matter to attention can themselves determine a discrete routing structure. \quark{} makes this possible by learning binary partitions from attention-derived supervision: important token pairs are encouraged to share an address, while excess background collisions are discouraged. The resulting partitions are executed as hard sparse attention, with learning taking place through a separate differentiable collision objective. The routing structure is learned jointly with the task model during training, rather than specified in a separate post-training step. In this way, routing can adapt alongside the representations that generate the attention pattern without requiring gradients through discrete assignments.
+
+Across three controlled graph benchmarks, the approach achieves the highest median test accuracy on MalNetTiny and the lowest aggregate normalized test error on OpenABC-D, although random-hash LSH remains stronger on OGBN-Products. The diagnostic analyses reveal that stronger collision enrichment, higher bucket utilization, or greater preservation of attention-important pairs do not individually guarantee better task performance. The execution ablations likewise demonstrate the computational trade-offs associated with different communication paths. On MalNetTiny, the learned encoder outperforms the frozen random encoder on all three seeds. Detaching the auxiliary routing inputs reduces training time without a consistent change in test accuracy. Together, these findings support learned relational partitioning as a viable approach to sparse attention, where the value of a routing structure depends not only on which relationships it preserves, but also on the attention geometry, downstream task, and cost of executing it.
+
+\clearpage
+\section*{Acknowledgements}
+This research was supported by Fleet Space (\url{https://www.fleet.space}). I gratefully acknowledge my colleagues at Fleet Space for access to infrastructure and for their cooperation, which greatly assisted the research.
+
+\bibliographystyle{plainnat}
+\bibliography{quark_attention_references}
+
+\clearpage
+\appendix
+\crefalias{section}{appendix}
+\crefalias{subsection}{subappendix}
+
+\section{Experimental Details}
+\label{app:experimental-details}
+
+\subsection{Common model and training protocol}
+\label{app:common-protocol}
+
+The attention encoder uses eight reversible layers, hidden size 128, eight heads, head width 64, feed-forward width 512, GELU activations, and no trunk dropout. The reversible stack carries two hidden streams, giving encoded node states of width 256. For non-causal attention without order-dependent features, dense attention, Performer, Linear Transformer, Efficient Attention, and ISAB are permutation-equivariant operators, whereas the evaluated LSH/Reformer and \quark{} sorted-chunk backends have no such guarantee.
+
+For MalNetTiny and OpenABC-D, node features are mapped by a linear layer, layer normalization, and GELU. Node outputs are mean-pooled and passed to a classifier or regression MLP. Graph edges supply the initial structural features without a parallel message-passing path. A dynamic graph sampler packs examples under a dataset-specific node budget. Training batches are size-sorted before packing to reduce dense-padding waste, with small node-count jitter applied to the sort key and the packed batches shuffled. Validation and test batches use deterministic size-sorted packing.
+
+The main comparisons use seeds 52, 53, and 54 and one NVIDIA GeForce RTX 5070 Ti with 16 GB of VRAM per run. Training uses FP32 tensors without mixed-precision autocast. Reported runtimes are elapsed wall-clock times, with validation timed separately and excluded from training time. All use AdamW with weight decay $10^{-5}$, linear warmup over the first 1\% of estimated optimizer steps, cosine learning-rate decay, and gradient clipping at norm 5. The learning rates and baseline sizes are:
+\begin{center}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Setting & MalNetTiny & OpenABC-D & OGBN-Products \\
+\midrule
+Learning rate & $3\times10^{-4}$ & $10^{-3}$ & $10^{-3}$ \\
+LSH bucket factors & $128$ & $32\times32$ & $64\times64$ \\
+ISAB inducing points & $64$ & $64$ & $32$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Performer uses 266 fixed positive random features per head. LSH uses one hash round, with the MalNetTiny bucket count based on Reformer's formula~\citep{kitaev2020reformer}. LSH and \quark{} use chunks of 64 sorted tokens and one neighboring chunk on each side.
+
+In the main comparisons, \quark{} uses the global chunk-summary backend. Its routing encoder is shared across layers and has one hidden block, hidden width twice the model hidden size, layer normalization, GELU, and 0.1 dropout in the auxiliary training branch. The collision temperature is $\tau=0.25$. Each layer uses a soft target of 1,024 aligned query/key positions per batch, allocated proportionally to each eligible item's valid-token count, with a minimum of 32 where available and a cap at the item's valid-token count. When enabled in the main comparisons, the controller uses $\beta_c=0.95$, $\eta_c=0.1$, and a lower bound of $0.01$ on $\lambda_{\mathrm{U}}$.
+
+\subsection{Routing diagnostics}
+\label{app:diagnostics}
+
+The MalNetTiny and OGBN-Products routing diagnostics and controller-target sweeps use seed 52.
+
+A sparse attention method can achieve a good task score for reasons unrelated to faithful routing. We therefore record budget-aware diagnostics for each \quark{} layer and head:
+\begin{align}
+\text{selected pair fraction}
+&= \frac{|\mathcal{S}_{\mathrm{sparse}}|}{|\mathcal{S}_{\mathrm{dense}}|},\\
+\text{retained attention mass}
+&= \frac{\sum_{(i,j)\in\mathcal{S}_{\mathrm{sparse}}}A_{ij}}
+        {\sum_{(i,j)\in\mathcal{S}_{\mathrm{dense}}}A_{ij}},\\
+\text{attention-mass lift}
+&= \frac{\text{retained attention mass}}
+        {\text{selected pair fraction}},
+\end{align}
+where $A$ is row-normalized over valid keys in the diagnostic sample, so the retained-mass denominator counts valid queries. The mass and pair fractions are averaged across eligible item/head groups before forming lifts, which are then averaged across layers and measurements. For bucket-collision diagnostics, we report the baseline same-bucket pair fraction and divide top-$k$ and hard-positive collision quantities by that baseline. For actual sparse reachability, we similarly report the reachable-pair baseline and lifts relative to it. These normalized quantities are important when methods use different nominal bucket counts or different sparse pair budgets. We also report bucket-occupancy statistics, including inverse-Simpson effective bucket count and maximum bucket occupancy fraction. Systems metrics include peak allocated memory and training and validation wall time.
+
+\subsection{MalNetTiny protocol}
+\label{app:malnet-protocol}
+
+The main MalNetTiny comparison compacts node IDs before feature construction. Dynamic batches are capped at 45,000 nodes and 45,000 padded token slots. All runs train for 100 epochs with validation-based checkpoint selection and no early stopping or data augmentation.
+
+\quark{} uses five bits per head and routing-loss weight $0.10$. The automatic uniformity controller starts from $\lambda_{\mathrm{U}}=0.4$ and uses a lower-pressure normalized inverse-Simpson utilization target of $0.05$, chosen in exploratory runs. The weight is updated every $50$ training steps and bounded above at $\lambda_{\mathrm{U}}=10.0$.
+
+\subsection{OGBN-Products protocol}
+\label{app:products-protocol}
+
+Each Products batch contains 32 seed nodes and uses three-hop neighbor fanouts $(25,25,20)$ for training, validation, and test. This gives a no-overlap upper bound of 420\,832 sampled nodes per batch. Duplicate sampled nodes reduce the realized context. A linear projection followed by one GCN layer, batch normalization, and GELU supplies the attention encoder's input. The cross-method comparison trains for 13 epochs. Validation at epoch boundaries selects the checkpoint. Early stopping is disabled. Only epoch-level training loss and validation accuracy are recorded during the cross-method comparison.
+
+\quark{} uses ten routing bits per head and routing-loss weight $0.005$. The controller initializes $\lambda_{\mathrm{U}}=1.0$ and updates every 100 training steps. The selected 13-epoch configuration uses $u_{\mathrm{target}}=0.025$ and an upper bound of $100$ on $\lambda_{\mathrm{U}}$. The sweep (\cref{tab:products-controller-sweep}) uses the same upper bound except at targets $0.05$ and $0.10$, where the bound is $10$. This distinction does not bind for targets below $0.20$, but permits the $0.20$ controller to reach $\lambda_{\mathrm{U}}=10.862$.
+
+\subsection{OpenABC-D protocol}
+\label{app:openabcd-protocol}
+
+We use the authors' \href{https://zenodo.org/records/6399454}{ML-ready release} (\texttt{OPENABC2\_DATASET}), with 1,500 recipes for each of 42 named source designs. Inputs are the initial (step-0) circuit graphs and recipe vectors. The released synthesis statistics supply the final optimized graph's node count and the delay after technology mapping. We permute the sorted design identifiers in PyTorch with split seed 52 and assign the first 34 designs to training, the next four to validation, and the last four to test (51k, 6k, and 6k examples, respectively). This split is shared across methods and training seeds and holds out design identifiers rather than entire IP families.
+
+OpenABC-D runs use compact topological node encodings, no data augmentation, and synthesis-recipe features concatenated at the graph-level readout. The task loss is MSE on targets standardized with their training-set means and population standard deviations, which are reused for validation and test. Training uses a five-epoch budget. The 140k per-graph node limit does not exclude any record. The dynamic sampler uses a 140k-node batch budget and the same limit on padded dense tokens. Checkpoints are selected by validation every 2000 optimizer steps, with early stopping patience of six validation checks counted after epoch 2.
+
+\quark{} uses six bits per head, routing-loss weight $0.015$, and fixed uniformity weight $0.3$. The held-out test split contains 6k graphs with mean 79k nodes and maximum nearly 140k nodes, compared with 27k train and 33k validation mean nodes.
+
+\section{Hard Execution Backends and Ablations}
+\label{app:execution-variants}
+\suppressfloats[t]
+
+All three backends share the per-head bucket-sorted ordering, chunk length $C$, and local neighborhood of $R$ chunks described in \cref{sec:hard-execution}. Figure~\ref{fig:execution-variants} compares their summary communication paths.
+
+\paragraph{Sorted chunks with global chunk summaries}
+For a fixed item, layer, and head, let $C_s$ be the set of valid tokens in nonempty sorted chunk $s$ and let $y_i^{\mathrm{local}}$ be the local attention output for token $i$. Omitting dropout, the summary path is
+\begin{align*}
+(\bar q_s,\bar k_s,\bar v_s)
+&= \frac{1}{|C_s|}\sum_{i\in C_s}(q_i,k_i,v_i),\\
+\bar y_s
+&= \sum_t \operatorname{softmax}_t\!\left(\frac{\bar q_s^\top\bar k_t}{\sqrt{d_h}}\right)\bar v_t,\\
+y_i &= y_i^{\mathrm{local}}+\sigma(\gamma)\bar y_s,\qquad i\in C_s .
+\end{align*}
+The softmax ranges over all nonempty chunks in the same item and head, including $s$. The gate logit $\gamma$ is learned per layer and shared across its heads. The gated context is thus broadcast within each chunk before undoing the sort.
+
+\paragraph{Sorted-chunk routing}
+The sorted-chunk variant uses only this sorted local path: sort tokens by bucket ID within each head, split the sorted sequence into chunks of $C$ tokens, let each query chunk attend to a bounded neighborhood of $R$ chunks, and reverse the sort at the output. Bucket equality is not re-imposed inside the local window; the variant relies on sorted order to concentrate equal-address interactions. For fixed $C$ and $R$, the attention work is $\mathcal{O}(HnRCd_h)$ and attention memory is $\mathcal{O}(HnRC)$, with an additional stable-sort cost of $\mathcal{O}(Hn\log n)$. This variant has the best scaling profile among the three variants.
+
+\paragraph{Sorted chunks with projected bucket summaries}
+Alongside sorted local token attention, each active bucket applies scaled dot-product attention to the full-chunk $Q/K/V$ summaries of all chunks it intersects, then mean-pools the outputs into a bucket summary. The bucket summaries self-attend globally, and each token's bucket-local and global contexts are concatenated, passed through a shared linear projection, and added to its local output through a learned residual gate. Global attention is quadratic in $K$ rather than in $M$, but within-bucket attention contributes the $\sum_\kappa M_\kappa^2$ term in \cref{tab:complexity} and can remain quadratic in context length.
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  token/.style={draw=black!55, minimum width=5.1mm, minimum height=4.9mm, align=center},
+  summary/.style={draw=quarkpurpleedge, fill=quarkpurple, circle, minimum size=5.4mm, inner sep=0pt, align=center},
+  bucketSummary/.style={draw=quarkpurpleedge, fill=quarkpurple, circle, minimum size=6.4mm, inner sep=0pt, align=center},
+  arrow/.style={-{Latex[length=1.6mm]}, line width=0.65pt},
+  conn/.style={line width=0.55pt, draw=quarkpurpleedge},
+  tree/.style={-{Latex[length=1.5mm]}, draw=quarkpurpleedge, line width=0.55pt},
+  local/.style={draw=quarkpurpleedge, line width=1.0pt, rounded corners=1pt}
+]
+\node[anchor=west,font=\scriptsize\bfseries] at (0,2.35) {(a) Sorted-chunk routing};
+\foreach \x/\lab/\col in {0/00/bucketA,0.52/00/bucketA,1.04/00/bucketA,1.56/00/bucketA,2.08/00/bucketB,2.60/01/bucketB,3.12/01/bucketB,3.64/10/bucketB,4.16/10/bucketC,4.68/10/bucketC,5.20/11/bucketC,5.72/11/bucketC,6.24/11/bucketD,6.76/11/bucketD}{
+  \node[token,fill=\col] at (\x,1.35) {\lab};
+}
+\draw[decorate,decoration={brace,amplitude=3pt,mirror}] (-0.28,0.93) -- (1.84,0.93) node[midway,below=3pt] {$C_1$};
+\draw[decorate,decoration={brace,amplitude=3pt,mirror}] (1.80,0.93) -- (3.92,0.93) node[midway,below=3pt] {$C_2$};
+\draw[decorate,decoration={brace,amplitude=3pt,mirror}] (3.88,0.93) -- (6.00,0.93) node[midway,below=3pt] {$C_3$};
+\draw[decorate,decoration={brace,amplitude=3pt,mirror}] (5.96,0.93) -- (7.04,0.93) node[midway,below=3pt] {$C_4$};
+\draw[local] (1.82,1.69) rectangle (6.00,1.01);
+\node[quarkpurpleedge,align=left,anchor=west] at (7.55,1.35) {local attention over\\neighboring sorted chunks};
+
+\node[anchor=west,font=\scriptsize\bfseries] at (0,0.05) {(b) Sorted chunks + global chunk summaries};
+\foreach \x/\lab/\col in {0/00/bucketA,0.52/00/bucketA,1.04/00/bucketA,1.56/00/bucketA,2.08/00/bucketB,2.60/01/bucketB,3.12/01/bucketB,3.64/10/bucketB,4.16/10/bucketC,4.68/10/bucketC,5.20/11/bucketC,5.72/11/bucketC,6.24/11/bucketD,6.76/11/bucketD}{
+  \node[token,fill=\col] at (\x,-1.15) {\lab};
+}
+\foreach \x/\name in {0.78/s1,2.86/s2,4.94/s3,6.50/s4}{
+  \node[summary] (\name) at (\x,-0.45) {$s$};
+}
+\begin{scope}[on background layer]
+  \foreach \src/\dst in {s1/s2,s1/s3,s1/s4,s2/s3,s2/s4,s3/s4}{
+    \draw[conn] (\src) -- (\dst);
+  }
+\end{scope}
+\draw[local] (1.82,-0.81) rectangle (6.00,-1.49);
+\node[quarkpurpleedge,align=left,anchor=west] at (7.55,-0.95) {local chunks plus\\all-to-all chunk-summary attention};
+
+\node[anchor=west,font=\scriptsize\bfseries] at (0,-1.82) {(c) Sorted chunks + projected bucket summaries};
+\foreach \x/\lab/\col in {0/00/bucketA,0.52/00/bucketA,1.04/00/bucketA,1.56/00/bucketA,2.08/00/bucketB,2.60/01/bucketB,3.12/01/bucketB,3.64/10/bucketB,4.16/10/bucketC,4.68/10/bucketC,5.20/11/bucketC,5.72/11/bucketC,6.24/11/bucketD,6.76/11/bucketD}{
+  \node[token,fill=\col] at (\x,-3.95) {\lab};
+}
+\draw[decorate,decoration={brace,amplitude=3pt,mirror}] (-0.28,-4.40) -- (1.84,-4.40) node[midway,below=3pt] {$C_1$};
+\draw[decorate,decoration={brace,amplitude=3pt,mirror}] (1.80,-4.40) -- (3.92,-4.40) node[midway,below=3pt] {$C_2$};
+\draw[decorate,decoration={brace,amplitude=3pt,mirror}] (3.88,-4.40) -- (6.00,-4.40) node[midway,below=3pt] {$C_3$};
+\draw[decorate,decoration={brace,amplitude=3pt,mirror}] (5.96,-4.40) -- (7.04,-4.40) node[midway,below=3pt] {$C_4$};
+\draw[local] (1.82,-3.62) rectangle (6.00,-4.28);
+\foreach \x/\name in {0.78/cs1,2.86/cs2,4.94/cs3,6.50/cs4}{
+  \node[summary] (\name) at (\x,-3.17) {$s$};
+}
+\foreach \x/\name/\lab in {1.17/b1/00,2.86/b2/01,4.16/b3/10,5.98/b4/11}{
+  \node[bucketSummary] (\name) at (\x,-2.45) {$u_{\lab}$};
+}
+\foreach \src/\dst in {cs1/b1,cs2/b1,cs2/b2,cs2/b3,cs3/b3,cs3/b4,cs4/b4}{
+  \draw[tree] (\src) -- (\dst);
+}
+\begin{scope}[on background layer]
+  \foreach \src/\dst in {b1/b2,b1/b3,b1/b4,b2/b3,b2/b4,b3/b4}{
+    \draw[conn] (\src) -- (\dst);
+  }
+\end{scope}
+\node[quarkpurpleedge,align=left,anchor=west] at (7.55,-3.57) {sorted local chunks plus\\bucket-summary hierarchy;\\projected gated residual};
+\end{tikzpicture}}
+\caption{\textbf{Hard execution variants.} All variants use the same learned bucket IDs, shown as two-bit labels. Colors denote chunks. Sorted-chunk routing communicates only through local neighborhoods in the bucket-sorted order. Global chunk summaries add all-to-all communication among chunk summaries. Projected bucket summaries preserve the same sorted local token attention while adding a bucket-organized hierarchy: chunk summaries feed active bucket summaries, bucket summaries communicate globally, and bucket-local plus global-bucket contexts are projected and added back through a learned residual gate.}
+\label{fig:execution-variants}
+\end{figure}
+
+\paragraph{MalNetTiny execution-backend ablation}
+We used global chunk summaries in the main comparison as a practical accuracy--runtime trade-off informed by exploratory runs.
+The backend comparison (\cref{tab:malnet-quark-ablations}) shows that basic sorted chunks nearly match the summary-enhanced variants while giving the lowest training time and peak allocation among the three backends. Chunk summaries add a modest median test improvement but introduce quadratic attention over chunks. Projected bucket summaries achieve the highest median validation accuracy, yet give no median test gain over chunk summaries despite greater runtime.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccl}
+\toprule
+Backend & Params (M) $\downarrow$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Train s/epoch $\downarrow$ & Peak alloc. GiB $\downarrow$ & Interpretation \\
+\midrule
+Sorted chunks & 3.30 & 0.874 (0.874, 0.888) & 0.855 (0.850, 0.864) & 48.82 & 2.26 & lowest runtime and peak allocation \\
+Sorted chunks + chunk summaries & 3.30 & 0.890 (0.876, 0.896) & \textbf{0.863 (0.841, 0.869)} & 54.66 & 2.50 & main comparison backend \\
+Sorted chunks + projected bucket summaries & 3.37 & \textbf{0.898 (0.890, 0.898)} & 0.860 (0.859, 0.874) & 66.77 & 2.52 & highest median validation accuracy, slower training \\
+\bottomrule
+\end{tabular}}
+\caption{\quark{} hard-execution ablations under the MalNetTiny protocol in \cref{app:malnet-protocol}. Accuracy is median (min, max) over three seeds. Runtime is median train seconds per epoch. Peak allocated memory is the maximum across seeds.}
+\label{tab:malnet-quark-ablations}
+\end{table}
+
+\FloatBarrier
+\section{Sampled Effective Bucket Count}
+\label{app:controller-estimator}
+
+The controller reuses the auxiliary sample of valid tokens drawn uniformly without replacement from each item. For a given item, head, and layer, let $s$ be the sample size and $s_\kappa$ the number of sampled tokens assigned to hard bucket $\kappa$. For $s\ge 2$, the controller counts collisions over all ordered pairs of distinct sampled tokens and estimates the effective bucket count as
+\begin{equation}
+\widehat c_{\ne}=\frac{\sum_\kappa s_\kappa(s_\kappa-1)}{s(s-1)},
+\qquad
+\widehat K_{\mathrm{eff}}=\min\!\left\{K_{\max},
+\frac{N_{\mathrm{valid}}}{1+(N_{\mathrm{valid}}-1)\widehat c_{\ne}}\right\}.
+\end{equation}
+The correction accounts for the $1/N_{\mathrm{valid}}$ self-collision probability of two independent draws from the full item. If no sampled pairs collide, the estimate is $K_{\max}$. Inversion and capping do not in general yield an unbiased estimate of $K_{\mathrm{eff}}$.
+
+At each scheduled update, the controller normalizes the estimate as in \cref{eq:controller-utilization}, clips the resulting utilization to $[0,1]$, and averages it equally over item, head, and layer groups with $s\ge 2$ and $K_{\max}>1$ before updating the moving average. If no groups are eligible, the moving average and uniformity weight are left unchanged.
+
+\section{Routing Encoder Sharing Ablation}
+\label{app:router-sharing}
+
+We compare a single shared routing encoder with eight independently initialized encoders, one per layer, under the MalNetTiny protocol in \cref{app:malnet-protocol}. We vary the hidden width of the routing MLP to compare the two designs at approximately equal parameter counts, not equal compute (\cref{tab:malnet-router-sharing}).
+
+\begin{table}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrcccc@{}}
+\toprule
+Router & Hidden width & Params (M) & Seed 52 & Seed 53 & Seed 54 & Median \\
+\midrule
+Shared (default) & 256 & 3.30 & 0.896 / 0.863 & 0.890 / 0.869 & 0.876 / 0.841 & 0.890 / 0.863 \\
+Per layer & 32 & 3.30 & 0.894 / 0.884 & 0.884 / 0.829 & 0.882 / 0.873 & 0.884 / \textbf{0.873} \\
+\addlinespace
+Shared & 2\,048 & 4.30 & 0.898 / 0.880 & 0.888 / 0.868 & 0.884 / 0.853 & 0.888 / 0.868 \\
+Per layer & 256 & 4.30 & 0.894 / 0.866 & 0.898 / 0.872 & 0.882 / 0.856 & \textbf{0.894} / 0.866 \\
+\bottomrule
+\end{tabular}
+\caption{MalNetTiny routing-encoder sharing ablation. Hidden width is per router. Seed columns show validation / test accuracy at the validation-selected checkpoint. The median column summarizes each metric across the three seeds, with the highest median for each metric in bold.}
+\label{tab:malnet-router-sharing}
+\end{table}
+
+Shared and per-layer routers achieved comparable accuracy on MalNetTiny, with no consistent winner across the three matched seeds. We retain the shared router as the default. More paired seeds and evaluation on other datasets could establish when layer-specific routing is beneficial.
+
+\end{document}
