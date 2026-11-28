@@ -153,7 +153,7 @@ b_{i h r} &= \ind\!\left[z_{i h r}>0\right],\qquad r\in\{0,\ldots,b-1\},\\
 \kappa_{ih} &= \sum_{r=0}^{b-1}2^r b_{i h r}\in\{0,\ldots,2^b-1\}.
 \label{eq:hard-code}
 \end{align}
-The sparse attention computation is differentiated with routing assignments held fixed. No task-loss gradient propagates through thresholding, sorting decisions, or discrete index selection into the routing logits. \quark{} does not use a straight-through estimator. The hard routing path therefore defines the exact sparse computation, while the differentiable objective below trains the logits that induce it. \Cref{fig:single-layer-quark} shows how the hard routing path and the auxiliary supervision path interact within one layer.
+The sparse attention computation is differentiated with routing assignments held fixed. No task-loss gradient propagates through thresholding, sorting decisions, or discrete index selection into the routing logits. The hard routing path therefore defines the exact sparse computation, while the differentiable objective below trains the logits that induce it. \Cref{fig:single-layer-quark} shows how the hard routing path and the auxiliary supervision path interact within one layer.
 
 \begin{figure}[t]
 \centering
@@ -545,11 +545,11 @@ The experimental code is available at \href{https://github.com/yaniv-shulman/qua
 \paragraph{MalNetTiny}
 MalNet is a large graph collection derived from malicious-software function-call graphs~\citep{freitas2021malnet}; MalNetTiny provides a tractable official subset for graph classification. We use the official train/validation/test split. Node inputs contain simple directed-degree statistics and a 16-step random-walk structural encoding. The task metric is graph-classification accuracy.
 
-\paragraph{OGBN-Products}
-OGBN-Products is an Amazon product co-purchasing network from the Open Graph Benchmark~\citep{hu2020ogb}. Its single undirected graph has $2.45$M product nodes and $61.86$M edges; nodes use 100-dimensional PCA-reduced bag-of-words product-description features, and the task predicts one of 47 top-level product categories. We use OGB's sales-rank split, which assigns the top 8\% of products to training, the next 2\% to validation, and the remainder to test. The task metric is node-classification accuracy.
-
 \paragraph{OpenABC-D}
 Given a source circuit's initial And-Inverter Graph and a synthesis recipe, we predict the optimized node count and delay~\citep{chowdhury2021openabc}. The design-holdout split keeps all recipes for a named source circuit together, so validation and test use circuit designs not seen during training.
+
+\paragraph{OGBN-Products}
+OGBN-Products is an Amazon product co-purchasing network from the Open Graph Benchmark~\citep{hu2020ogb}. Its single undirected graph has $2.45$M product nodes and $61.86$M edges; nodes use 100-dimensional PCA-reduced bag-of-words product-description features, and the task predicts one of 47 top-level product categories. We use OGB's sales-rank split, which assigns the top 8\% of products to training, the next 2\% to validation, and the remainder to test. The task metric is node-classification accuracy.
 
 \begin{table}[t]
 \centering
@@ -561,9 +561,9 @@ Dataset & Prediction level & Primary metric & Structural input & Protocol & Cont
 \midrule
 MalNetTiny & Graph classification & Accuracy $\uparrow$ & Degree features + 16-step RW encoding & Official split; three seeds & Train: $1\,392 / 4\,994$\newline Test: $1\,467 / 4\,994$ \\
 \addlinespace[3pt]
-OGBN-Products & Node classification & Accuracy $\uparrow$ & 100-d text features + GCN & Sales-rank split; controller sweep + three-seed comparison & Train: $138\,180 / 157\,025$\newline Test: $81\,693 / 113\,222$ \\
-\addlinespace[3pt]
 OpenABC-D & Graph regression & Normalized MAE $\downarrow$ & Basic topological encoding & Design-holdout split; three seeds & Train: $27\,398 / 124\,522$\newline Test: $79\,204 / 139\,719$ \\
+\addlinespace[3pt]
+OGBN-Products & Node classification & Accuracy $\uparrow$ & 100-d text features + GCN & Sales-rank split; controller sweep + three-seed comparison & Train: $138\,180 / 157\,025$\newline Test: $81\,693 / 113\,222$ \\
 \bottomrule
 \end{tabularx}
 \caption{Controlled graph benchmarks in the study. Context lengths are unpadded nodes per attention input; Products values are approximate.}
@@ -741,11 +741,11 @@ To isolate the value of learning the encoder, we keep the sampled inputs detache
 \toprule
  & \multicolumn{4}{c}{Validation / test accuracy (\%) $\uparrow$} & & \\
 \cmidrule(lr){2-5}
-Encoder / inputs & Seed 52 & Seed 53 & Seed 54 & Median & Train s/epoch $\downarrow$ & Peak GiB $\downarrow$ \\
+Encoder -- inputs & Run 1 & Run 2 & Run 3 & Median & Train s/epoch $\downarrow$ & Peak GiB $\downarrow$ \\
 \midrule
-Learned / attached & 89.6 / 86.3 & 89.0 / 86.9 & 87.6 / 84.1 & 89.0 / 86.3 & 54.66 & 2.50 \\
-Learned / detached & 88.0 / 86.1 & 89.6 / 84.9 & 90.2 / 86.0 & 89.6 / 86.0 & 44.59 & 2.43 \\
-Frozen / detached & 87.8 / 83.1 & 86.4 / 83.3 & 84.2 / 80.1 & 86.4 / 83.1 & 43.69 & 2.43 \\
+Learned -- attached & 89.6 / 86.3 & 89.0 / 86.9 & 87.6 / 84.1 & 89.0 / \textbf{86.3} & 54.66 & 2.50 \\
+Learned -- detached & 88.0 / 86.1 & 89.6 / 84.9 & 90.2 / 86.0 & \textbf{89.6} / 86.0 & 44.59 & 2.43 \\
+Frozen -- detached & 87.8 / 83.1 & 86.4 / 83.3 & 84.2 / 80.1 & 86.4 / 83.1 & 43.69 & 2.43 \\
 \bottomrule
 \end{tabular}
 \caption{MalNetTiny routing ablations with global chunk summaries. Training time is the median across seeds, and peak allocated GPU memory is the maximum.}
@@ -760,14 +760,14 @@ The matched diagnostic runs show how the routing variants diverge during trainin
 \setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}lcccccc@{}}
 \toprule
-Encoder / inputs & Eff. buckets & \shortstack{Positive-pair\\co-location} & \shortstack{Same-bucket\\pair fraction} & \shortstack{Direct\\pair fraction} & \shortstack{Retained\\mass} & Mass lift \\
+Encoder -- inputs & Eff. buckets & \shortstack{Positive-pair\\co-location} & \shortstack{Same-bucket\\pair fraction} & \shortstack{Direct\\pair fraction} & \shortstack{Retained\\mass} & Mass lift \\
 \midrule
-Learned / attached & 2.007 & 0.830 & 0.646 & 0.125 & 0.128 & 1.040 \\
-Learned / detached & 2.151 & 0.834 & 0.611 & 0.125 & 0.132 & 1.077 \\
-Frozen / detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
+Learned -- attached & 2.007 & 0.830 & 0.646 & 0.125 & 0.128 & 1.040 \\
+Learned -- detached & 2.151 & 0.834 & 0.611 & 0.125 & 0.132 & 1.077 \\
+Frozen -- detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
 \bottomrule
 \end{tabular}
-\caption{Late-training MalNetTiny routing diagnostics from runs separate from the performance runs in \cref{tab:malnet-gradient-ablation}. The learned-attached row reuses the target-$0.05$ run from \cref{tab:malnet-routing-diagnostics}. Values average the last 50 measurements across eight layers. Direct pair fraction, retained mass, and mass lift describe token-to-token attention in the local chunk windows, excluding summary communication.}
+\caption{MalNetTiny routing ablation diagnostics. Values average the last 50 measurements across eight layers. Direct pair fraction, retained mass, and mass lift describe token-to-token attention in the local chunk windows, excluding summary communication.}
 \label{tab:malnet-routing-ablation-diagnostics}
 \end{table}
 
@@ -915,6 +915,9 @@ The main MalNetTiny comparison compacts node IDs before feature construction. Dy
 
 \quark{} uses five bits per head and routing-loss weight $0.10$. The automatic uniformity controller starts from $\lambda_{\mathrm{U}}=0.4$ and uses a lower-pressure normalized inverse-Simpson utilization target of $0.05$, chosen in exploratory runs. The weight is updated every $50$ training steps and bounded above at $\lambda_{\mathrm{U}}=10.0$.
 
+\paragraph{Routing ablation settings}
+The gradient and encoder-freezing ablations use the MalNetTiny settings above and global chunk summaries (\cref{app:common-protocol}). Performance runs use the main comparison seeds. Diagnostics use seed 52 and record routing measurements every 20 optimizer steps.
+
 \subsection{OGBN-Products protocol}
 \label{app:products-protocol}
 
@@ -1018,7 +1021,7 @@ Alongside sorted local token attention, each active bucket applies scaled dot-pr
 \end{scope}
 \node[quarkpurpleedge,align=left,anchor=west] at (7.55,-3.57) {sorted local chunks plus\\bucket-summary hierarchy;\\projected gated residual};
 \end{tikzpicture}}
-\caption{\textbf{Hard execution variants.} All variants use the same learned bucket IDs, shown as two-bit labels. Colors denote chunks. Sorted-chunk routing communicates only through local neighborhoods in the bucket-sorted order. Global chunk summaries add all-to-all communication among chunk summaries. Projected bucket summaries preserve the same sorted local token attention while adding a bucket-organized hierarchy: chunk summaries feed active bucket summaries, bucket summaries communicate globally, and bucket-local plus global-bucket contexts are projected and added back through a learned residual gate.}
+\caption{Hard execution variants. All variants use the same learned bucket IDs, shown as two-bit labels. Colors denote chunks. Sorted-chunk routing communicates only through local neighborhoods in the bucket-sorted order. Global chunk summaries add all-to-all communication among chunk summaries. Projected bucket summaries preserve the same sorted local token attention while adding a bucket-organized hierarchy: chunk summaries feed active bucket summaries, bucket summaries communicate globally, and bucket-local plus global-bucket contexts are projected and added back through a learned residual gate.}
 \label{fig:execution-variants}
 \end{figure}
 
