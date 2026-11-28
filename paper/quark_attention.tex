@@ -716,7 +716,7 @@ Maximum bucket occupancy fraction & 0.887 & 0.744 & 0.396 & 0.263 & 0.482 \\
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth,keepaspectratio]{malnet_tiny_quark_lsh_diagnostics_dynamics}
+\includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 50bp,clip]{malnet_tiny_quark_lsh_diagnostics_dynamics}
 \caption{MalNetTiny diagnostic dynamics for four \quark{} controller targets and LSH. Routing diagnostics are measured at 20-optimizer-step intervals, averaged across eight layers at each measurement, and lightly smoothed for display. Validation accuracy is measured once per epoch. The teacher effective attended-key fraction uses the inverse-Simpson effective key count of the received row-attention mass, normalized by the number of valid sampled keys.}
 \label{fig:malnet-routing-dynamics}
 \end{figure}
@@ -773,7 +773,7 @@ Frozen -- detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth,keepaspectratio]{malnet_tiny_routing_ablation_dynamics}
+\includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 50bp,clip]{malnet_tiny_routing_ablation_dynamics}
 \caption{MalNetTiny routing dynamics for learned and frozen encoders with attached or detached routing inputs. Routing diagnostics are measured every 20 optimizer steps, averaged across eight layers, and lightly smoothed for display. Validation accuracy is measured once per epoch.}
 \label{fig:malnet-routing-ablation-dynamics}
 \end{figure}
@@ -835,7 +835,7 @@ Maximum bucket occupancy fraction & 0.550 & 0.568 & 0.492 & 0.325 & 0.126 & 0.07
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth,keepaspectratio]{products_quark_lsh_diagnostics_dynamics}
+\includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 25bp,clip]{products_quark_lsh_diagnostics_dynamics}
 \caption{OGBN-Products diagnostic dynamics for six \quark{} controller targets and LSH. Routing diagnostics are measured at 1,000-optimizer-step intervals, averaged across eight layers at each measurement, and lightly smoothed for display. Validation accuracy is measured once per epoch.}
 \label{fig:products-routing-dynamics}
 \end{figure}
