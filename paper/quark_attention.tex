@@ -461,7 +461,7 @@ At configured intervals, the controller maintains an exponential moving average 
 + \eta_c\left(u_{\mathrm{target}}-\bar u_t\right),
 \label{eq:controller-update}
 \end{align}
-with configured lower and upper bounds on $\lambda_{\mathrm{U}}$. The feedback is endogenous rather than a fixed epoch-based schedule: if utilization remains below the target, the controller increases background-collision pressure; if utilization exceeds the target, it relaxes that pressure. The intended learning dynamic is coarse-to-fine. Relatively weak early sparsification pressure can allow alignment to establish coarse attention/routing structure; persistent under-utilization then raises $\lambda_{\mathrm{U}}$, encouraging partition refinement and suppressing more indiscriminate connectivity. Because routing-loss gradients also shape the routing representations and upstream Transformer states, the model can respond both by refining the router and by reorganizing the attention geometry into a structure that is more compatible with the learned sparse partition. The controller is optional and does not change the definition of the routing objective.
+with a configured lower bound on $\lambda_{\mathrm{U}}$. The feedback is endogenous rather than a fixed epoch-based schedule: if utilization remains below the target, the controller increases background-collision pressure; if utilization exceeds the target, it relaxes that pressure. The intended learning dynamic is coarse-to-fine. Relatively weak early sparsification pressure can allow alignment to establish coarse attention/routing structure; persistent under-utilization then raises $\lambda_{\mathrm{U}}$, encouraging partition refinement and suppressing more indiscriminate connectivity. Because routing-loss gradients also shape the routing representations and upstream Transformer states, the model can respond both by refining the router and by reorganizing the attention geometry into a structure that is more compatible with the learned sparse partition. The controller is optional and does not change the definition of the routing objective.
 
 \subsection{Complexity summary}
 \label{sec:complexity}
@@ -783,7 +783,7 @@ Frozen -- detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
 \subsection{OGBN-Products \quark{} routing diagnostics and controller-target ablation}
 \label{sec:products-quark-ablations}
 
-The controller-target sweep uses the 10-epoch Products protocol and validation-based checkpoint selection (\cref{tab:products-controller-sweep}). Its utilization EMA closely follows the requested targets, showing that the controller changes the realized hard-partition operating point. The upper-bound difference at the strongest target is documented in \cref{app:products-protocol}.
+The controller-target sweep uses the 10-epoch Products protocol and validation-based checkpoint selection (\cref{tab:products-controller-sweep}). Its utilization EMA closely follows the requested targets, showing that the controller changes the realized hard-partition operating point.
 
 \begin{table}[t]
 \centering
@@ -913,7 +913,7 @@ where $A$ is row-normalized over valid keys in the diagnostic sample, so the ret
 
 The main MalNetTiny comparison compacts node IDs before feature construction. Dynamic batches are capped at 45,000 nodes and 45,000 padded token slots. All runs train for 100 epochs with validation-based checkpoint selection and no early stopping or data augmentation.
 
-\quark{} uses five bits per head and routing-loss weight $0.10$. The automatic uniformity controller starts from $\lambda_{\mathrm{U}}=0.4$ and uses a lower-pressure normalized inverse-Simpson utilization target of $0.05$, chosen in exploratory runs. The weight is updated every $50$ training steps and bounded above at $\lambda_{\mathrm{U}}=10.0$.
+\quark{} uses five bits per head and routing-loss weight $0.10$. The automatic uniformity controller starts from $\lambda_{\mathrm{U}}=0.4$ and uses a lower-pressure normalized inverse-Simpson utilization target of $0.05$, chosen in exploratory runs. The weight is updated every $50$ training steps.
 
 \paragraph{Routing ablation settings}
 The gradient and encoder-freezing ablations use the MalNetTiny settings above and global chunk summaries (\cref{app:common-protocol}). Performance runs use the main comparison seeds. Diagnostics use seed 52 and record routing measurements every 20 optimizer steps.
@@ -923,7 +923,7 @@ The gradient and encoder-freezing ablations use the MalNetTiny settings above an
 
 Each Products batch contains 32 seed nodes and uses three-hop neighbor fanouts $(25,25,20)$ for training, validation, and test. This gives a no-overlap upper bound of 420\,832 sampled nodes per batch. Duplicate sampled nodes reduce the realized context. A linear projection followed by one GCN layer, batch normalization, and GELU supplies the attention encoder's input. The cross-method comparison trains for 13 epochs. Validation at epoch boundaries selects the checkpoint. Early stopping is disabled. Only epoch-level training loss and validation accuracy are recorded during the cross-method comparison.
 
-\quark{} uses ten routing bits per head and routing-loss weight $0.005$. The controller initializes $\lambda_{\mathrm{U}}=1.0$ and updates every 100 training steps. The selected 13-epoch configuration uses $u_{\mathrm{target}}=0.025$ and an upper bound of $100$ on $\lambda_{\mathrm{U}}$. The sweep (\cref{tab:products-controller-sweep}) uses the same upper bound except at targets $0.05$ and $0.10$, where the bound is $10$. This distinction does not bind for targets below $0.20$, but permits the $0.20$ controller to reach $\lambda_{\mathrm{U}}=10.862$.
+\quark{} uses ten routing bits per head and routing-loss weight $0.005$. The controller initializes $\lambda_{\mathrm{U}}=1.0$ and updates every 100 training steps. The selected 13-epoch configuration uses $u_{\mathrm{target}}=0.025$.
 
 \subsection{OpenABC-D protocol}
 \label{app:openabcd-protocol}
@@ -956,6 +956,8 @@ The sorted-chunk variant uses only this sorted local path: sort tokens by bucket
 
 \paragraph{Sorted chunks with projected bucket summaries}
 Alongside sorted local token attention, each active bucket applies scaled dot-product attention to the full-chunk $Q/K/V$ summaries of all chunks it intersects, then mean-pools the outputs into a bucket summary. The bucket summaries self-attend globally, and each token's bucket-local and global contexts are concatenated, passed through a shared linear projection, and added to its local output through a learned residual gate. Global attention is quadratic in $K$ rather than in $M$, but within-bucket attention contributes the $\sum_\kappa M_\kappa^2$ term in \cref{tab:complexity} and can remain quadratic in context length.
+
+Both summary-enhanced backends initialize the effective residual gate to $0.1$. In the main global chunk-summary runs, mean gates across layers and validation-selected checkpoints are $0.108$, $0.230$, and $0.075$ for MalNetTiny, OGBN-Products, and OpenABC-D, respectively. In each OGBN-Products run, layer 5 has the largest gate ($0.519$--$0.702$ across seeds), and layers 1, 7, and 8 are below $0.05$. The gate scales the summary residual. Its contribution relative to local attention also depends on the magnitudes of both outputs.
 
 \begin{figure}[t]
 \centering
