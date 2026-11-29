@@ -225,9 +225,9 @@ The graph-partition view says that important pairs should remain in the same rou
 p_{ihr}=\sigma\!\left(\frac{z_{ihr}}{\tau}\right).
 \label{eq:bit-prob}
 \end{equation}
-\quark{} specializes the finite-codeword collision construction of Relational Compression~\citep{shulman2026relationalcompression} to attention routing: finite addresses induce equality, and probabilistic assignments relax it into collision. For a fixed token and head, conditionally independent bits define a categorical distribution over complete $b$-bit addresses. Let $x_i=r_i^{(\ell)}$ denote the routing representation from \cref{sec:routing-encoder}. Writing $\mathbf a=(a_0,\ldots,a_{b-1})\in\{0,1\}^b$,
+\quark{} specializes the finite-codeword collision construction of Relational Compression~\citep{shulman2026relationalcompression} to attention routing: finite addresses induce equality, and probabilistic assignments relax it into collision. For a fixed token and head, conditionally independent bits define a categorical distribution over complete $b$-bit addresses. For clarity, we suppress the layer superscript $(\ell)$ on the routing representations defined in \cref{sec:routing-encoder}. Writing $\mathbf a=(a_0,\ldots,a_{b-1})\in\{0,1\}^b$,
 \begin{equation}
-q_{\theta,h}(\mathbf a\mid x_i)
+q_{\theta,h}(\mathbf a\mid r_i)
 = \prod_{r=0}^{b-1}
   p_{ihr}^{a_r}\left(1-p_{ihr}\right)^{1-a_r}.
 \label{eq:relaxed-code-distribution}
@@ -236,10 +236,10 @@ The relaxed router thus defines a distribution over all $K=2^b$ addresses.
 
 For independent codeword draws $Z_i$ and $Z_j$ conditional on their token inputs, complete-code equality has probability
 \begin{align}
-c_{\theta,h}(x_i,x_j)
-&= \Pr\!\left[Z_i=Z_j\mid x_i,x_j\right] \notag\\
+c_{\theta,h}(r_i,r_j)
+&= \Pr\!\left[Z_i=Z_j\mid r_i,r_j\right] \notag\\
 &= \sum_{\mathbf a\in\{0,1\}^b}
-   q_{\theta,h}(\mathbf a\mid x_i)q_{\theta,h}(\mathbf a\mid x_j) \notag\\
+   q_{\theta,h}(\mathbf a\mid r_i)q_{\theta,h}(\mathbf a\mid r_j) \notag\\
 &= \prod_{r=0}^{b-1}
    \left[p_{ihr}p_{jhr}
    + (1-p_{ihr})(1-p_{jhr})\right].
@@ -256,39 +256,39 @@ we have
 \log c_{ijh}
 = \sum_{r=0}^{b-1}\log a_{ijhr}.
 \end{equation}
-The factorization evaluates complete-code collision without enumerating all $2^b$ addresses. This probability is also the categorical inner product $\langle q_{\theta,h}(\cdot\mid x_i), q_{\theta,h}(\cdot\mid x_j)\rangle$, an established probability-product kernel~\citep{jebara2004probability}, which \quark{} uses as a differentiable routing statistic.
+The factorization evaluates complete-code collision without enumerating all $2^b$ addresses. This probability is also the categorical inner product $\langle q_{\theta,h}(\cdot\mid r_i), q_{\theta,h}(\cdot\mid r_j)\rangle$, an established probability-product kernel~\citep{jebara2004probability}, which \quark{} uses as a differentiable routing statistic.
 
-This stochastic relaxation has the expected hard-routing limit. For nonzero routing logits,
+This stochastic relaxation has the expected hard-routing limit. For a routing vector $\boldsymbol{r}$ with nonzero routing logits,
 \begin{equation}
-p_{hr}(x;\tau)=\sigma\!\left(\frac{z_{hr}(x)}{\tau}\right)
+p_{hr}(\boldsymbol{r};\tau)=\sigma\!\left(\frac{z_{hr}(\boldsymbol{r})}{\tau}\right)
 \;\longrightarrow\;
-\ind\!\left[z_{hr}(x)>0\right]
+\ind\!\left[z_{hr}(\boldsymbol{r})>0\right]
 \quad\text{as }\tau\to 0.
 \end{equation}
 Thus the relaxed complete-code distribution concentrates on the executed hard binary address,
 \begin{equation}
-q_{\theta,\tau,h}(\mathbf a\mid x_i)
+q_{\theta,\tau,h}(\mathbf a\mid r_i)
 \;\longrightarrow\;
 \ind\!\left[\mathbf a=\mathbf b_{ih}\right].
 \end{equation}
 The collision kernel converges to the exact same-partition relation,
 \begin{equation}
-c_{\theta,\tau,h}(x_i,x_j)
+c_{\theta,\tau,h}(r_i,r_j)
 \;\longrightarrow\;
 \ind\!\left[\mathbf b_{ih}=\mathbf b_{jh}\right].
 \end{equation}
 The collision kernel is therefore a smooth stochastic relaxation of the same partition equality used by \quark{}'s hard sparse execution path.
 
-Averaging over independent population draws reveals the reference collision scale. Let $X,X'\overset{\mathrm{iid}}{\sim}\mu$ and define the aggregate code marginal, which need not factorize across bits,
+Averaging over independent population draws reveals the reference collision scale. Let $\mathsf{R}$ and $\mathsf{R}'$ be independent routing representations drawn from $\mu$. Define the aggregate code marginal, which need not factorize across bits,
 \begin{equation}
 q_{\theta,\mu,h}(\mathbf a)
-= \mathbb{E}_{X\sim\mu}
-  \left[q_{\theta,h}(\mathbf a\mid X)\right].
+= \mathbb{E}_{\mathsf{R}\sim\mu}
+  \left[q_{\theta,h}(\mathbf a\mid \mathsf{R})\right].
 \end{equation}
 Then
 \begin{equation}
-\mathbb{E}_{X,X'\sim\mu}
-\left[c_{\theta,h}(X,X')\right]
+\mathbb{E}_{\mathsf{R},\mathsf{R}'\sim\mu}
+\left[c_{\theta,h}(\mathsf{R},\mathsf{R}')\right]
 = \sum_{\mathbf a} q_{\theta,\mu,h}(\mathbf a)^2.
 \end{equation}
 The expected collision probability is therefore the collision statistic underlying order-2 Renyi entropy~\citep{renyi1961measures}:
@@ -296,8 +296,8 @@ The expected collision probability is therefore the collision statistic underlyi
 H_2\!\left(q_{\theta,\mu,h}\right)
 = -\log\sum_{\mathbf a}q_{\theta,\mu,h}(\mathbf a)^2
 = -\log
-  \mathbb{E}_{X,X'\sim\mu}
-  \left[c_{\theta,h}(X,X')\right].
+  \mathbb{E}_{\mathsf{R},\mathsf{R}'\sim\mu}
+  \left[c_{\theta,h}(\mathsf{R},\mathsf{R}')\right].
 \end{equation}
 
 For the code-space reference, \quark{} chooses the uniform distribution $U_K(\mathbf a)=1/K$ over the $K$ nominal addresses. Its Renyi-2 divergence is
@@ -306,8 +306,8 @@ D_2\!\left(q_{\theta,\mu,h}\|U_K\right)
 = \log\!\left(K\sum_{\mathbf a}q_{\theta,\mu,h}(\mathbf a)^2\right)
 = \log
 \frac{
-\mathbb{E}_{X,X'\sim\mu}
-\left[c_{\theta,h}(X,X')\right]
+\mathbb{E}_{\mathsf{R},\mathsf{R}'\sim\mu}
+\left[c_{\theta,h}(\mathsf{R},\mathsf{R}')\right]
 }{1/K}.
 \end{equation}
 The natural reference collision probability is therefore
