@@ -1,4 +1,4 @@
-\documentclass[preprint,1p,times,authoryear,nopreprintline]{elsarticle}
+\documentclass[final,1p,times,authoryear,nopreprintline]{elsarticle}
 
 \usepackage{amsmath,amssymb,mathtools}
 \usepackage{booktabs,multirow,array,tabularx}
@@ -52,9 +52,6 @@
 \newcommand{\logit}{\operatorname{logit}}
 \newcommand{\ind}{\mathbb{I}}
 \newcommand{\R}{\mathbb{R}}
-
-\linenumbers
-
 
 \title{\texorpdfstring{\quark{} Attention\\[0.3em]
 {\large Learning Quantized K-Way Routing for Sparse Transformers}}
@@ -409,7 +406,11 @@ The task-level objective is
 
 Within each layer, each loss component is averaged over its eligible item/head groups and is zero if none are eligible. The routing objective is averaged across \quark{} layers. \Cref{alg:quark} summarizes the forward and auxiliary computations for one layer.
 
-\begin{algorithm}[t]
+\begin{figure}[t]
+\centering
+\resizebox{0.75\linewidth}{!}{%
+\begin{minipage}{\linewidth}
+\begin{algorithm}[H]
 \caption{One \quark{} layer}
 \label{alg:quark}
 \begin{algorithmic}[1]
@@ -434,6 +435,8 @@ Within each layer, each loss component is averaged over its eligible item/head g
 \State \Return $Y$, $\kappa$, $\mathcal{L}_{\mathrm{routing}}$
 \end{algorithmic}
 \end{algorithm}
+\end{minipage}}
+\end{figure}
 
 \subsection{Adaptive sparsification controller}
 \label{sec:adaptive-sparsification-controller}
@@ -632,7 +635,7 @@ ISAB & 7.98 & 0.420 (0.300, 0.487) & 1.201 (1.069, 1.519) & 27\,200 (26\,132, 39
 
 LSH gives the strongest validation and test accuracy on Products (\cref{tab:products-main-results}). \quark{} outperforms the tested linear, factorized, random-feature, and inducing-point alternatives, but does not improve on random hashing in this setting. The advantage of learned routing on the other two benchmarks is therefore not universal.
 
-\begin{table}[t]
+\begin{table}[!htbp]
 \centering
 \small
 \resizebox{\linewidth}{!}{%
@@ -652,6 +655,7 @@ ISAB & 7.95 & 0.9060 (0.9056, 0.9066) & 0.7252 (0.7233, 0.7281) & 8\,392 & 235 &
 \label{tab:products-main-results}
 \end{table}
 
+\begin{samepage}
 \subsection{Cross-benchmark summary}
 \label{sec:cross-benchmark-summary}
 
@@ -667,7 +671,9 @@ s_{m,d}=\begin{cases}
 \end{equation}
 assigning $s_{m,d}=0.5$ if all methods tie. Task quality uses median test accuracy or normalized test MAE. Efficiency uses the reported training time (per 100 optimizer steps for OpenABC-D and per epoch otherwise) and peak allocated memory. Each dataset contributes equally. \quark{} has the strongest aggregate task quality, while other methods offer training-time or memory advantages.
 
-\begin{table}[t]
+\end{samepage}
+
+\begin{table}[!htbp]
 \centering
 \small
 \input{graphics/cross_benchmark_scorecard.tex}
@@ -675,21 +681,16 @@ assigning $s_{m,d}=0.5$ if all methods tie. Task quality uses median test accura
 \label{tab:cross-benchmark-scores}
 \end{table}
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\textwidth,keepaspectratio]{cross_benchmark_scores}
 \caption{Pairwise comparisons of the cross-benchmark scores in \cref{tab:cross-benchmark-scores}. Each point represents an attention method. Panels compare task quality with memory efficiency (a) and training-time efficiency (b), and the two efficiency scores with each other (c). Scores are normalized within each dataset and averaged equally across benchmarks. Higher is better on both axes.}
 \label{fig:cross-benchmark-scores}
 \end{figure}
 
-\FloatBarrier
+\clearpage
 
-\subsection{MalNetTiny \quark{} routing diagnostics and ablations}
-\label{sec:malnet-quark-ablations}
-
-The routing diagnostics use the preprocessing and batching described in \cref{app:malnet-protocol}.
-
-\begin{table}[t]
+\begin{table}[!htbp]
 \centering
 \small
 \resizebox{\linewidth}{!}{%
@@ -714,12 +715,17 @@ Maximum bucket occupancy fraction & 0.887 & 0.744 & 0.396 & 0.263 & 0.482 \\
 \label{tab:malnet-routing-diagnostics}
 \end{table}
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 50bp,clip]{malnet_tiny_quark_lsh_diagnostics_dynamics}
 \caption{MalNetTiny diagnostic dynamics for four \quark{} controller targets and LSH. Routing diagnostics are measured at 20-optimizer-step intervals, averaged across eight layers at each measurement, and lightly smoothed for display. Validation accuracy is measured once per epoch. The teacher effective attended-key fraction uses the inverse-Simpson effective key count of the received row-attention mass, normalized by the number of valid sampled keys.}
 \label{fig:malnet-routing-dynamics}
 \end{figure}
+
+\subsection{MalNetTiny \quark{} routing diagnostics and ablations}
+\label{sec:malnet-quark-ablations}
+
+The routing diagnostics use the preprocessing and batching described in \cref{app:malnet-protocol}.
 
 The controller-target sweep reveals a preservation--utilization trade-off (\cref{tab:malnet-routing-diagnostics,fig:malnet-routing-dynamics}). Higher targets broaden effective bucket use but colocate fewer teacher-positive pairs. The target of $0.05$ used in the main comparison gives the highest validation and test accuracy in the sweep. The lowest target preserves nearly all positives but leaves most pairs colocated, while targets above $0.05$ give lower accuracy despite stronger relative collision lift.
 
@@ -771,21 +777,14 @@ Frozen -- detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
 \label{tab:malnet-routing-ablation-diagnostics}
 \end{table}
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 50bp,clip]{malnet_tiny_routing_ablation_dynamics}
 \caption{MalNetTiny routing dynamics for learned and frozen encoders with attached or detached routing inputs. Routing diagnostics are measured every 20 optimizer steps, averaged across eight layers, and lightly smoothed for display. Validation accuracy is measured once per epoch.}
 \label{fig:malnet-routing-ablation-dynamics}
 \end{figure}
 
-\FloatBarrier
-
-\subsection{OGBN-Products \quark{} routing diagnostics and controller-target ablation}
-\label{sec:products-quark-ablations}
-
-The controller-target sweep uses the 10-epoch Products protocol and validation-based checkpoint selection (\cref{tab:products-controller-sweep}). Its utilization EMA closely follows the requested targets, showing that the controller changes the realized hard-partition operating point.
-
-\begin{table}[t]
+\begin{table}[!htbp]
 \centering
 \small
 \resizebox{0.55\linewidth}{!}{%
@@ -805,9 +804,9 @@ $u_{\mathrm{target}}$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Final util
 \label{tab:products-controller-sweep}
 \end{table}
 
-The best validation-selected setting is $u_{\mathrm{target}}=0.025$, which is used in the 13-epoch comparison (\cref{tab:products-main-results}). Stronger pressure expands effective bucket use without improving task quality.
+\FloatBarrier
 
-\begin{table}[t]
+\begin{table}[!htbp]
 \centering
 \scriptsize
 \resizebox{\linewidth}{!}{%
@@ -833,12 +832,19 @@ Maximum bucket occupancy fraction & 0.550 & 0.568 & 0.492 & 0.325 & 0.126 & 0.07
 \label{tab:products-routing-diagnostics}
 \end{table}
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 25bp,clip]{products_quark_lsh_diagnostics_dynamics}
 \caption{OGBN-Products diagnostic dynamics for six \quark{} controller targets and LSH. Routing diagnostics are measured at 1,000-optimizer-step intervals, averaged across eight layers at each measurement, and lightly smoothed for display. Validation accuracy is measured once per epoch.}
 \label{fig:products-routing-dynamics}
 \end{figure}
+
+\subsection{OGBN-Products \quark{} routing diagnostics and controller-target ablation}
+\label{sec:products-quark-ablations}
+
+The controller-target sweep uses the 10-epoch Products protocol and validation-based checkpoint selection (\cref{tab:products-controller-sweep}). Its utilization EMA closely follows the requested targets, showing that the controller changes the realized hard-partition operating point.
+
+The best validation-selected setting is $u_{\mathrm{target}}=0.025$, which is used in the 13-epoch comparison (\cref{tab:products-main-results}). Stronger pressure expands effective bucket use without improving task quality.
 
 \Cref{tab:products-routing-diagnostics,fig:products-routing-dynamics} extend the MalNetTiny findings to larger sampled Products contexts. Higher targets again trade positive-edge retention for broader utilization, but greater collision enrichment does not identify the best task setting. At the selected target, \quark{} retains more teacher-positive pairs than LSH, whereas LSH has substantially stronger top-1 collision and actual-selected attention-mass lift, together with the best accuracy in this diagnostic comparison. Thus positive same-bucket retention alone is also insufficient to predict task quality.
 
@@ -851,14 +857,15 @@ Rather than treating sparse attention as a fixed connectivity rule or an approxi
 
 Across three controlled graph benchmarks, the approach achieves the highest median test accuracy on MalNetTiny and the lowest aggregate normalized test error on OpenABC-D, although random-hash LSH remains stronger on OGBN-Products. The diagnostic analyses reveal that stronger collision enrichment, higher bucket utilization, or greater preservation of attention-important pairs do not individually guarantee better task performance. The execution ablations likewise demonstrate the computational trade-offs associated with different communication paths. On MalNetTiny, the learned encoder outperforms the frozen random encoder on all three seeds. Detaching the auxiliary routing inputs reduces training time without a consistent change in test accuracy. Together, these findings support learned relational partitioning as a viable approach to sparse attention, where the value of a routing structure depends not only on which relationships it preserves, but also on the attention geometry, downstream task, and cost of executing it.
 
-\clearpage
+\FloatBarrier
 \section*{Acknowledgements}
 This research was supported by Fleet Space (\url{https://www.fleet.space}). I gratefully acknowledge my colleagues at Fleet Space for access to infrastructure and for their cooperation, which greatly assisted the research.
+
+\clearpage
 
 \bibliographystyle{plainnat}
 \bibliography{quark_attention_references}
 
-\clearpage
 \appendix
 \crefalias{section}{appendix}
 \crefalias{subsection}{subappendix}
@@ -889,6 +896,8 @@ ISAB inducing points & $64$ & $64$ & $32$ \\
 Performer uses 266 fixed positive random features per head. LSH uses one hash round, with the MalNetTiny bucket count based on Reformer's formula~\citep{kitaev2020reformer}. LSH and \quark{} use chunks of 64 sorted tokens and one neighboring chunk on each side.
 
 In the main comparisons, \quark{} uses the global chunk-summary backend. Its routing encoder is shared across layers and has one hidden block, hidden width twice the model hidden size, layer normalization, GELU, and 0.1 dropout in the auxiliary training branch. The collision temperature is $\tau=0.25$. Each layer uses a soft target of 1,024 aligned query/key positions per batch, allocated proportionally to each eligible item's valid-token count, with a minimum of 32 where available and a cap at the item's valid-token count. When enabled in the main comparisons, the controller uses $\beta_c=0.95$, $\eta_c=0.1$, and a lower bound of $0.01$ on $\lambda_{\mathrm{U}}$.
+
+\clearpage
 
 \subsection{Routing diagnostics}
 \label{app:diagnostics}
