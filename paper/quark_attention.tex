@@ -702,7 +702,7 @@ Positive-edge fraction & 0.111 & 0.101 & 0.152 & 0.158 & 0.198 \\
 Teacher effective attended-key fraction & 0.350 & 0.340 & 0.473 & 0.472 & 0.940 \\
 Maximum received-attention share & 0.234 & 0.255 & 0.172 & 0.155 & 0.023 \\
 Largest positive component fraction & 0.828 & 0.797 & 0.896 & 0.915 & 0.624 \\
-Positive hard same-bucket rate & 0.960 & 0.830 & 0.464 & 0.261 & 0.824 \\
+Positive-pair co-location rate & 0.960 & 0.830 & 0.464 & 0.261 & 0.824 \\
 Same-bucket pair-fraction baseline & 0.837 & 0.646 & 0.261 & 0.151 & 0.346 \\
 Same-bucket attention-mass lift & 1.078 & 1.147 & 1.434 & 1.416 & 2.130 \\
 Top-1 same-bucket lift & 1.089 & 1.175 & 1.640 & 1.599 & 2.764 \\
@@ -820,7 +820,7 @@ Positive-edge fraction & 0.176 & 0.229 & 0.243 & 0.217 & 0.124 & 0.188 & 0.117 \
 Teacher effective attended-key fraction & 0.486 & 0.652 & 0.689 & 0.635 & 0.309 & 0.484 & 0.910 \\
 Maximum received-attention share & 0.045 & 0.030 & 0.029 & 0.036 & 0.090 & 0.103 & 0.002 \\
 Largest positive component fraction & 0.958 & 0.957 & 0.969 & 0.956 & 0.901 & 0.931 & 1.000 \\
-Positive hard same-bucket rate & 0.678 & 0.674 & 0.590 & 0.445 & 0.188 & 0.068 & 0.136 \\
+Positive-pair co-location rate & 0.678 & 0.674 & 0.590 & 0.445 & 0.188 & 0.068 & 0.136 \\
 Hard same-bucket pair-fraction baseline & 0.475 & 0.495 & 0.421 & 0.237 & 0.035 & 0.017 & 0.033 \\
 Same-bucket attention-mass lift & 2.663 & 3.548 & 4.137 & 4.798 & 6.669 & 7.203 & 6.479 \\
 Top-1 same-bucket lift & 2.850 & 3.936 & 4.604 & 5.539 & 7.832 & 9.197 & 17.488 \\
@@ -906,7 +906,7 @@ A sparse attention method can achieve a good task score for reasons unrelated to
 &= \frac{\text{retained attention mass}}
         {\text{selected pair fraction}},
 \end{align}
-where $A$ is row-normalized over valid keys in the diagnostic sample, so the retained-mass denominator counts valid queries. The mass and pair fractions are averaged across eligible item/head groups before forming lifts, which are then averaged across layers and measurements. For bucket-collision diagnostics, we report the baseline same-bucket pair fraction and divide top-$k$ and hard-positive collision quantities by that baseline. For actual sparse reachability, we similarly report the reachable-pair baseline and lifts relative to it. These normalized quantities are important when methods use different nominal bucket counts or different sparse pair budgets. We also report bucket-occupancy statistics, including inverse-Simpson effective bucket count and maximum bucket occupancy fraction. Systems metrics include peak allocated memory and training and validation wall time.
+where $A$ is row-normalized over valid keys in the diagnostic sample, so the retained-mass denominator counts valid queries. The mass and pair fractions are averaged across eligible item/head groups before forming lifts, which are then averaged across layers and measurements. The positive-pair co-location rate is the unweighted fraction of teacher-positive pairs, as defined in \cref{eq:positive-edge-mask}, assigned to the same hard bucket, averaged over eligible item/head groups. For bucket-collision diagnostics, we report the baseline same-bucket pair fraction and divide the top-$k$ collision rates and the positive-pair co-location rate by that baseline. For actual sparse reachability, we similarly report the reachable-pair baseline and lifts relative to it. These normalized quantities are important when methods use different nominal bucket counts or different sparse pair budgets. We also report bucket-occupancy statistics, including inverse-Simpson effective bucket count and maximum bucket occupancy fraction. Systems metrics include peak allocated memory and training and validation wall time.
 
 \subsection{MalNetTiny protocol}
 \label{app:malnet-protocol}

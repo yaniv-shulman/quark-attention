@@ -59,7 +59,7 @@ PRODUCTS_PANELS = {
     VALIDATION: "Validation accuracy",
     "same_bucket_pair_fraction_baseline": "Hard same-bucket pair fraction",
     "simpson_effective_bucket_count": "Simpson effective bucket count",
-    "positive_hard_same_bucket_rate": "Positive hard same-bucket rate",
+    "positive_hard_same_bucket_rate": "Positive-pair co-location",
     "same_bucket_attention_mass_lift": "Same-bucket attention-mass lift",
     MASS_LIFT: "Actual-selected attention-mass lift",
 }
