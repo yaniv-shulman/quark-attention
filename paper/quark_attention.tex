@@ -153,7 +153,7 @@ b_{i h r} &= \ind\!\left[z_{i h r}>0\right],\qquad r\in\{0,\ldots,b-1\},\\
 \kappa_{ih} &= \sum_{r=0}^{b-1}2^r b_{i h r}\in\{0,\ldots,2^b-1\}.
 \label{eq:hard-code}
 \end{align}
-The sparse attention computation is differentiated with routing assignments held fixed. No task-loss gradient propagates through thresholding, sorting decisions, or discrete index selection into the routing logits. \quark{} does not use a straight-through estimator. The hard routing path therefore defines the exact sparse computation, while the differentiable objective below trains the logits that induce it. \Cref{fig:single-layer-quark} shows how the hard routing path and the auxiliary supervision path interact within one layer.
+The sparse attention computation is differentiated with routing assignments held fixed. No task-loss gradient propagates through thresholding, sorting decisions, or discrete index selection into the routing logits. The hard routing path therefore defines the exact sparse computation, while the differentiable objective below trains the logits that induce it. \Cref{fig:single-layer-quark} shows how the hard routing path and the auxiliary supervision path interact within one layer.
 
 \begin{figure}[t]
 \centering
@@ -225,9 +225,9 @@ The graph-partition view says that important pairs should remain in the same rou
 p_{ihr}=\sigma\!\left(\frac{z_{ihr}}{\tau}\right).
 \label{eq:bit-prob}
 \end{equation}
-\quark{} specializes the finite-codeword collision construction of Relational Compression~\citep{shulman2026relationalcompression} to attention routing: finite addresses induce equality, and probabilistic assignments relax it into collision. For a fixed token and head, conditionally independent bits define a categorical distribution over complete $b$-bit addresses. Let $x_i=r_i^{(\ell)}$ denote the routing representation from \cref{sec:routing-encoder}. Writing $\mathbf a=(a_0,\ldots,a_{b-1})\in\{0,1\}^b$,
+\quark{} specializes the finite-codeword collision construction of Relational Compression~\citep{shulman2026relationalcompression} to attention routing: finite addresses induce equality, and probabilistic assignments relax it into collision. For a fixed token and head, conditionally independent bits define a categorical distribution over complete $b$-bit addresses. For clarity, we suppress the layer superscript $(\ell)$ on the routing representations defined in \cref{sec:routing-encoder}. Writing $\mathbf a=(a_0,\ldots,a_{b-1})\in\{0,1\}^b$,
 \begin{equation}
-q_{\theta,h}(\mathbf a\mid x_i)
+q_{\theta,h}(\mathbf a\mid r_i)
 = \prod_{r=0}^{b-1}
   p_{ihr}^{a_r}\left(1-p_{ihr}\right)^{1-a_r}.
 \label{eq:relaxed-code-distribution}
@@ -236,10 +236,10 @@ The relaxed router thus defines a distribution over all $K=2^b$ addresses.
 
 For independent codeword draws $Z_i$ and $Z_j$ conditional on their token inputs, complete-code equality has probability
 \begin{align}
-c_{\theta,h}(x_i,x_j)
-&= \Pr\!\left[Z_i=Z_j\mid x_i,x_j\right] \notag\\
+c_{\theta,h}(r_i,r_j)
+&= \Pr\!\left[Z_i=Z_j\mid r_i,r_j\right] \notag\\
 &= \sum_{\mathbf a\in\{0,1\}^b}
-   q_{\theta,h}(\mathbf a\mid x_i)q_{\theta,h}(\mathbf a\mid x_j) \notag\\
+   q_{\theta,h}(\mathbf a\mid r_i)q_{\theta,h}(\mathbf a\mid r_j) \notag\\
 &= \prod_{r=0}^{b-1}
    \left[p_{ihr}p_{jhr}
    + (1-p_{ihr})(1-p_{jhr})\right].
@@ -256,39 +256,39 @@ we have
 \log c_{ijh}
 = \sum_{r=0}^{b-1}\log a_{ijhr}.
 \end{equation}
-The factorization evaluates complete-code collision without enumerating all $2^b$ addresses. This probability is also the categorical inner product $\langle q_{\theta,h}(\cdot\mid x_i), q_{\theta,h}(\cdot\mid x_j)\rangle$, an established probability-product kernel~\citep{jebara2004probability}, which \quark{} uses as a differentiable routing statistic.
+The factorization evaluates complete-code collision without enumerating all $2^b$ addresses. This probability is also the categorical inner product $\langle q_{\theta,h}(\cdot\mid r_i), q_{\theta,h}(\cdot\mid r_j)\rangle$, an established probability-product kernel~\citep{jebara2004probability}, which \quark{} uses as a differentiable routing statistic.
 
-This stochastic relaxation has the expected hard-routing limit. For nonzero routing logits,
+This stochastic relaxation has the expected hard-routing limit. For a routing vector $\boldsymbol{r}$ with nonzero routing logits,
 \begin{equation}
-p_{hr}(x;\tau)=\sigma\!\left(\frac{z_{hr}(x)}{\tau}\right)
+p_{hr}(\boldsymbol{r};\tau)=\sigma\!\left(\frac{z_{hr}(\boldsymbol{r})}{\tau}\right)
 \;\longrightarrow\;
-\ind\!\left[z_{hr}(x)>0\right]
+\ind\!\left[z_{hr}(\boldsymbol{r})>0\right]
 \quad\text{as }\tau\to 0.
 \end{equation}
 Thus the relaxed complete-code distribution concentrates on the executed hard binary address,
 \begin{equation}
-q_{\theta,\tau,h}(\mathbf a\mid x_i)
+q_{\theta,\tau,h}(\mathbf a\mid r_i)
 \;\longrightarrow\;
 \ind\!\left[\mathbf a=\mathbf b_{ih}\right].
 \end{equation}
 The collision kernel converges to the exact same-partition relation,
 \begin{equation}
-c_{\theta,\tau,h}(x_i,x_j)
+c_{\theta,\tau,h}(r_i,r_j)
 \;\longrightarrow\;
 \ind\!\left[\mathbf b_{ih}=\mathbf b_{jh}\right].
 \end{equation}
 The collision kernel is therefore a smooth stochastic relaxation of the same partition equality used by \quark{}'s hard sparse execution path.
 
-Averaging over independent population draws reveals the reference collision scale. Let $X,X'\overset{\mathrm{iid}}{\sim}\mu$ and define the aggregate code marginal, which need not factorize across bits,
+Averaging over independent population draws reveals the reference collision scale. Let $\mathsf{R}$ and $\mathsf{R}'$ be independent routing representations drawn from $\mu$. Define the aggregate code marginal, which need not factorize across bits,
 \begin{equation}
 q_{\theta,\mu,h}(\mathbf a)
-= \mathbb{E}_{X\sim\mu}
-  \left[q_{\theta,h}(\mathbf a\mid X)\right].
+= \mathbb{E}_{\mathsf{R}\sim\mu}
+  \left[q_{\theta,h}(\mathbf a\mid \mathsf{R})\right].
 \end{equation}
 Then
 \begin{equation}
-\mathbb{E}_{X,X'\sim\mu}
-\left[c_{\theta,h}(X,X')\right]
+\mathbb{E}_{\mathsf{R},\mathsf{R}'\sim\mu}
+\left[c_{\theta,h}(\mathsf{R},\mathsf{R}')\right]
 = \sum_{\mathbf a} q_{\theta,\mu,h}(\mathbf a)^2.
 \end{equation}
 The expected collision probability is therefore the collision statistic underlying order-2 Renyi entropy~\citep{renyi1961measures}:
@@ -296,8 +296,8 @@ The expected collision probability is therefore the collision statistic underlyi
 H_2\!\left(q_{\theta,\mu,h}\right)
 = -\log\sum_{\mathbf a}q_{\theta,\mu,h}(\mathbf a)^2
 = -\log
-  \mathbb{E}_{X,X'\sim\mu}
-  \left[c_{\theta,h}(X,X')\right].
+  \mathbb{E}_{\mathsf{R},\mathsf{R}'\sim\mu}
+  \left[c_{\theta,h}(\mathsf{R},\mathsf{R}')\right].
 \end{equation}
 
 For the code-space reference, \quark{} chooses the uniform distribution $U_K(\mathbf a)=1/K$ over the $K$ nominal addresses. Its Renyi-2 divergence is
@@ -306,8 +306,8 @@ D_2\!\left(q_{\theta,\mu,h}\|U_K\right)
 = \log\!\left(K\sum_{\mathbf a}q_{\theta,\mu,h}(\mathbf a)^2\right)
 = \log
 \frac{
-\mathbb{E}_{X,X'\sim\mu}
-\left[c_{\theta,h}(X,X')\right]
+\mathbb{E}_{\mathsf{R},\mathsf{R}'\sim\mu}
+\left[c_{\theta,h}(\mathsf{R},\mathsf{R}')\right]
 }{1/K}.
 \end{equation}
 The natural reference collision probability is therefore
@@ -461,7 +461,7 @@ At configured intervals, the controller maintains an exponential moving average 
 + \eta_c\left(u_{\mathrm{target}}-\bar u_t\right),
 \label{eq:controller-update}
 \end{align}
-with configured lower and upper bounds on $\lambda_{\mathrm{U}}$. The feedback is endogenous rather than a fixed epoch-based schedule: if utilization remains below the target, the controller increases background-collision pressure; if utilization exceeds the target, it relaxes that pressure. The intended learning dynamic is coarse-to-fine. Relatively weak early sparsification pressure can allow alignment to establish coarse attention/routing structure; persistent under-utilization then raises $\lambda_{\mathrm{U}}$, encouraging partition refinement and suppressing more indiscriminate connectivity. Because routing-loss gradients also shape the routing representations and upstream Transformer states, the model can respond both by refining the router and by reorganizing the attention geometry into a structure that is more compatible with the learned sparse partition. The controller is optional and does not change the definition of the routing objective.
+with a configured lower bound on $\lambda_{\mathrm{U}}$. The feedback is endogenous rather than a fixed epoch-based schedule: if utilization remains below the target, the controller increases background-collision pressure; if utilization exceeds the target, it relaxes that pressure. The intended learning dynamic is coarse-to-fine. Relatively weak early sparsification pressure can allow alignment to establish coarse attention/routing structure; persistent under-utilization then raises $\lambda_{\mathrm{U}}$, encouraging partition refinement and suppressing more indiscriminate connectivity. Because routing-loss gradients also shape the routing representations and upstream Transformer states, the model can respond both by refining the router and by reorganizing the attention geometry into a structure that is more compatible with the learned sparse partition. The controller is optional and does not change the definition of the routing objective.
 
 \subsection{Complexity summary}
 \label{sec:complexity}
@@ -545,11 +545,11 @@ The experimental code is available at \href{https://github.com/yaniv-shulman/qua
 \paragraph{MalNetTiny}
 MalNet is a large graph collection derived from malicious-software function-call graphs~\citep{freitas2021malnet}; MalNetTiny provides a tractable official subset for graph classification. We use the official train/validation/test split. Node inputs contain simple directed-degree statistics and a 16-step random-walk structural encoding. The task metric is graph-classification accuracy.
 
-\paragraph{OGBN-Products}
-OGBN-Products is an Amazon product co-purchasing network from the Open Graph Benchmark~\citep{hu2020ogb}. Its single undirected graph has $2.45$M product nodes and $61.86$M edges; nodes use 100-dimensional PCA-reduced bag-of-words product-description features, and the task predicts one of 47 top-level product categories. We use OGB's sales-rank split, which assigns the top 8\% of products to training, the next 2\% to validation, and the remainder to test. The task metric is node-classification accuracy.
-
 \paragraph{OpenABC-D}
 Given a source circuit's initial And-Inverter Graph and a synthesis recipe, we predict the optimized node count and delay~\citep{chowdhury2021openabc}. The design-holdout split keeps all recipes for a named source circuit together, so validation and test use circuit designs not seen during training.
+
+\paragraph{OGBN-Products}
+OGBN-Products is an Amazon product co-purchasing network from the Open Graph Benchmark~\citep{hu2020ogb}. Its single undirected graph has $2.45$M product nodes and $61.86$M edges; nodes use 100-dimensional PCA-reduced bag-of-words product-description features, and the task predicts one of 47 top-level product categories. We use OGB's sales-rank split, which assigns the top 8\% of products to training, the next 2\% to validation, and the remainder to test. The task metric is node-classification accuracy.
 
 \begin{table}[t]
 \centering
@@ -561,9 +561,9 @@ Dataset & Prediction level & Primary metric & Structural input & Protocol & Cont
 \midrule
 MalNetTiny & Graph classification & Accuracy $\uparrow$ & Degree features + 16-step RW encoding & Official split; three seeds & Train: $1\,392 / 4\,994$\newline Test: $1\,467 / 4\,994$ \\
 \addlinespace[3pt]
-OGBN-Products & Node classification & Accuracy $\uparrow$ & 100-d text features + GCN & Sales-rank split; controller sweep + three-seed comparison & Train: $138\,180 / 157\,025$\newline Test: $81\,693 / 113\,222$ \\
-\addlinespace[3pt]
 OpenABC-D & Graph regression & Normalized MAE $\downarrow$ & Basic topological encoding & Design-holdout split; three seeds & Train: $27\,398 / 124\,522$\newline Test: $79\,204 / 139\,719$ \\
+\addlinespace[3pt]
+OGBN-Products & Node classification & Accuracy $\uparrow$ & 100-d text features + GCN & Sales-rank split; controller sweep + three-seed comparison & Train: $138\,180 / 157\,025$\newline Test: $81\,693 / 113\,222$ \\
 \bottomrule
 \end{tabularx}
 \caption{Controlled graph benchmarks in the study. Context lengths are unpadded nodes per attention input; Products values are approximate.}
@@ -702,7 +702,7 @@ Positive-edge fraction & 0.111 & 0.101 & 0.152 & 0.158 & 0.198 \\
 Teacher effective attended-key fraction & 0.350 & 0.340 & 0.473 & 0.472 & 0.940 \\
 Maximum received-attention share & 0.234 & 0.255 & 0.172 & 0.155 & 0.023 \\
 Largest positive component fraction & 0.828 & 0.797 & 0.896 & 0.915 & 0.624 \\
-Positive hard same-bucket rate & 0.960 & 0.830 & 0.464 & 0.261 & 0.824 \\
+Positive-pair co-location rate & 0.960 & 0.830 & 0.464 & 0.261 & 0.824 \\
 Same-bucket pair-fraction baseline & 0.837 & 0.646 & 0.261 & 0.151 & 0.346 \\
 Same-bucket attention-mass lift & 1.078 & 1.147 & 1.434 & 1.416 & 2.130 \\
 Top-1 same-bucket lift & 1.089 & 1.175 & 1.640 & 1.599 & 2.764 \\
@@ -716,7 +716,7 @@ Maximum bucket occupancy fraction & 0.887 & 0.744 & 0.396 & 0.263 & 0.482 \\
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth,keepaspectratio]{malnet_tiny_quark_lsh_diagnostics_dynamics}
+\includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 50bp,clip]{malnet_tiny_quark_lsh_diagnostics_dynamics}
 \caption{MalNetTiny diagnostic dynamics for four \quark{} controller targets and LSH. Routing diagnostics are measured at 20-optimizer-step intervals, averaged across eight layers at each measurement, and lightly smoothed for display. Validation accuracy is measured once per epoch. The teacher effective attended-key fraction uses the inverse-Simpson effective key count of the received row-attention mass, normalized by the number of valid sampled keys.}
 \label{fig:malnet-routing-dynamics}
 \end{figure}
@@ -741,11 +741,11 @@ To isolate the value of learning the encoder, we keep the sampled inputs detache
 \toprule
  & \multicolumn{4}{c}{Validation / test accuracy (\%) $\uparrow$} & & \\
 \cmidrule(lr){2-5}
-Encoder / inputs & Seed 52 & Seed 53 & Seed 54 & Median & Train s/epoch $\downarrow$ & Peak GiB $\downarrow$ \\
+Encoder -- inputs & Run 1 & Run 2 & Run 3 & Median & Train s/epoch $\downarrow$ & Peak GiB $\downarrow$ \\
 \midrule
-Learned / attached & 89.6 / 86.3 & 89.0 / 86.9 & 87.6 / 84.1 & 89.0 / 86.3 & 54.66 & 2.50 \\
-Learned / detached & 88.0 / 86.1 & 89.6 / 84.9 & 90.2 / 86.0 & 89.6 / 86.0 & 44.59 & 2.43 \\
-Frozen / detached & 87.8 / 83.1 & 86.4 / 83.3 & 84.2 / 80.1 & 86.4 / 83.1 & 43.69 & 2.43 \\
+Learned -- attached & 89.6 / 86.3 & 89.0 / 86.9 & 87.6 / 84.1 & 89.0 / \textbf{86.3} & 54.66 & 2.50 \\
+Learned -- detached & 88.0 / 86.1 & 89.6 / 84.9 & 90.2 / 86.0 & \textbf{89.6} / 86.0 & 44.59 & 2.43 \\
+Frozen -- detached & 87.8 / 83.1 & 86.4 / 83.3 & 84.2 / 80.1 & 86.4 / 83.1 & 43.69 & 2.43 \\
 \bottomrule
 \end{tabular}
 \caption{MalNetTiny routing ablations with global chunk summaries. Training time is the median across seeds, and peak allocated GPU memory is the maximum.}
@@ -760,20 +760,20 @@ The matched diagnostic runs show how the routing variants diverge during trainin
 \setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}lcccccc@{}}
 \toprule
-Encoder / inputs & Eff. buckets & \shortstack{Positive-pair\\co-location} & \shortstack{Same-bucket\\pair fraction} & \shortstack{Direct\\pair fraction} & \shortstack{Retained\\mass} & Mass lift \\
+Encoder -- inputs & Eff. buckets & \shortstack{Positive-pair\\co-location} & \shortstack{Same-bucket\\pair fraction} & \shortstack{Direct\\pair fraction} & \shortstack{Retained\\mass} & Mass lift \\
 \midrule
-Learned / attached & 2.007 & 0.830 & 0.646 & 0.125 & 0.128 & 1.040 \\
-Learned / detached & 2.151 & 0.834 & 0.611 & 0.125 & 0.132 & 1.077 \\
-Frozen / detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
+Learned -- attached & 2.007 & 0.830 & 0.646 & 0.125 & 0.128 & 1.040 \\
+Learned -- detached & 2.151 & 0.834 & 0.611 & 0.125 & 0.132 & 1.077 \\
+Frozen -- detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
 \bottomrule
 \end{tabular}
-\caption{Late-training MalNetTiny routing diagnostics from runs separate from the performance runs in \cref{tab:malnet-gradient-ablation}. The learned-attached row reuses the target-$0.05$ run from \cref{tab:malnet-routing-diagnostics}. Values average the last 50 measurements across eight layers. Direct pair fraction, retained mass, and mass lift describe token-to-token attention in the local chunk windows, excluding summary communication.}
+\caption{MalNetTiny routing ablation diagnostics. Values average the last 50 measurements across eight layers. Direct pair fraction, retained mass, and mass lift describe token-to-token attention in the local chunk windows, excluding summary communication.}
 \label{tab:malnet-routing-ablation-diagnostics}
 \end{table}
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth,keepaspectratio]{malnet_tiny_routing_ablation_dynamics}
+\includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 50bp,clip]{malnet_tiny_routing_ablation_dynamics}
 \caption{MalNetTiny routing dynamics for learned and frozen encoders with attached or detached routing inputs. Routing diagnostics are measured every 20 optimizer steps, averaged across eight layers, and lightly smoothed for display. Validation accuracy is measured once per epoch.}
 \label{fig:malnet-routing-ablation-dynamics}
 \end{figure}
@@ -783,7 +783,7 @@ Frozen / detached & 4.683 & 0.156 & 0.262 & 0.125 & 0.109 & 0.825 \\
 \subsection{OGBN-Products \quark{} routing diagnostics and controller-target ablation}
 \label{sec:products-quark-ablations}
 
-The controller-target sweep uses the 10-epoch Products protocol and validation-based checkpoint selection (\cref{tab:products-controller-sweep}). Its utilization EMA closely follows the requested targets, showing that the controller changes the realized hard-partition operating point. The upper-bound difference at the strongest target is documented in \cref{app:products-protocol}.
+The controller-target sweep uses the 10-epoch Products protocol and validation-based checkpoint selection (\cref{tab:products-controller-sweep}). Its utilization EMA closely follows the requested targets, showing that the controller changes the realized hard-partition operating point.
 
 \begin{table}[t]
 \centering
@@ -801,7 +801,7 @@ $u_{\mathrm{target}}$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Final util
 0.2000 & 0.9039 & 0.7387 & 0.1948 & 10.862 \\
 \bottomrule
 \end{tabular}}
-\caption{OGBN-Products automatic-uniformity controller-target sweep. Task metrics use the validation-selected checkpoint. Final utilization and $\lambda_{\mathrm{U}}$ are descriptive controller states, not ordered performance metrics.}
+\caption{OGBN-Products automatic-uniformity controller-target sweep. Task metrics use the validation-selected checkpoint.}
 \label{tab:products-controller-sweep}
 \end{table}
 
@@ -820,7 +820,7 @@ Positive-edge fraction & 0.176 & 0.229 & 0.243 & 0.217 & 0.124 & 0.188 & 0.117 \
 Teacher effective attended-key fraction & 0.486 & 0.652 & 0.689 & 0.635 & 0.309 & 0.484 & 0.910 \\
 Maximum received-attention share & 0.045 & 0.030 & 0.029 & 0.036 & 0.090 & 0.103 & 0.002 \\
 Largest positive component fraction & 0.958 & 0.957 & 0.969 & 0.956 & 0.901 & 0.931 & 1.000 \\
-Positive hard same-bucket rate & 0.678 & 0.674 & 0.590 & 0.445 & 0.188 & 0.068 & 0.136 \\
+Positive-pair co-location rate & 0.678 & 0.674 & 0.590 & 0.445 & 0.188 & 0.068 & 0.136 \\
 Hard same-bucket pair-fraction baseline & 0.475 & 0.495 & 0.421 & 0.237 & 0.035 & 0.017 & 0.033 \\
 Same-bucket attention-mass lift & 2.663 & 3.548 & 4.137 & 4.798 & 6.669 & 7.203 & 6.479 \\
 Top-1 same-bucket lift & 2.850 & 3.936 & 4.604 & 5.539 & 7.832 & 9.197 & 17.488 \\
@@ -835,7 +835,7 @@ Maximum bucket occupancy fraction & 0.550 & 0.568 & 0.492 & 0.325 & 0.126 & 0.07
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\textwidth,keepaspectratio]{products_quark_lsh_diagnostics_dynamics}
+\includegraphics[width=\textwidth,keepaspectratio,trim=0 0 0 25bp,clip]{products_quark_lsh_diagnostics_dynamics}
 \caption{OGBN-Products diagnostic dynamics for six \quark{} controller targets and LSH. Routing diagnostics are measured at 1,000-optimizer-step intervals, averaged across eight layers at each measurement, and lightly smoothed for display. Validation accuracy is measured once per epoch.}
 \label{fig:products-routing-dynamics}
 \end{figure}
@@ -906,21 +906,24 @@ A sparse attention method can achieve a good task score for reasons unrelated to
 &= \frac{\text{retained attention mass}}
         {\text{selected pair fraction}},
 \end{align}
-where $A$ is row-normalized over valid keys in the diagnostic sample, so the retained-mass denominator counts valid queries. The mass and pair fractions are averaged across eligible item/head groups before forming lifts, which are then averaged across layers and measurements. For bucket-collision diagnostics, we report the baseline same-bucket pair fraction and divide top-$k$ and hard-positive collision quantities by that baseline. For actual sparse reachability, we similarly report the reachable-pair baseline and lifts relative to it. These normalized quantities are important when methods use different nominal bucket counts or different sparse pair budgets. We also report bucket-occupancy statistics, including inverse-Simpson effective bucket count and maximum bucket occupancy fraction. Systems metrics include peak allocated memory and training and validation wall time.
+where $A$ is row-normalized over valid keys in the diagnostic sample, so the retained-mass denominator counts valid queries. The mass and pair fractions are averaged across eligible item/head groups before forming lifts, which are then averaged across layers and measurements. The positive-pair co-location rate is the unweighted fraction of teacher-positive pairs, as defined in \cref{eq:positive-edge-mask}, assigned to the same hard bucket, averaged over eligible item/head groups. For bucket-collision diagnostics, we report the baseline same-bucket pair fraction and use it to normalize same-bucket attention mass and top-$k$ collision rates when computing lifts. For actual sparse reachability, we similarly report the reachable-pair baseline and lifts relative to it. These normalized quantities are important when methods use different nominal bucket counts or different sparse pair budgets. We also report bucket-occupancy statistics, including inverse-Simpson effective bucket count and maximum bucket occupancy fraction. Systems metrics include peak allocated memory and training and validation wall time.
 
 \subsection{MalNetTiny protocol}
 \label{app:malnet-protocol}
 
 The main MalNetTiny comparison compacts node IDs before feature construction. Dynamic batches are capped at 45,000 nodes and 45,000 padded token slots. All runs train for 100 epochs with validation-based checkpoint selection and no early stopping or data augmentation.
 
-\quark{} uses five bits per head and routing-loss weight $0.10$. The automatic uniformity controller starts from $\lambda_{\mathrm{U}}=0.4$ and uses a lower-pressure normalized inverse-Simpson utilization target of $0.05$, chosen in exploratory runs. The weight is updated every $50$ training steps and bounded above at $\lambda_{\mathrm{U}}=10.0$.
+\quark{} uses five bits per head and routing-loss weight $0.10$. The automatic uniformity controller starts from $\lambda_{\mathrm{U}}=0.4$ and uses a lower-pressure normalized inverse-Simpson utilization target of $0.05$, chosen in exploratory runs. The weight is updated every $50$ training steps.
+
+\paragraph{Routing ablation settings}
+The gradient and encoder-freezing ablations use the MalNetTiny settings above and global chunk summaries (\cref{app:common-protocol}). Performance runs use the main comparison seeds. Diagnostics use seed 52 and record routing measurements every 20 optimizer steps.
 
 \subsection{OGBN-Products protocol}
 \label{app:products-protocol}
 
 Each Products batch contains 32 seed nodes and uses three-hop neighbor fanouts $(25,25,20)$ for training, validation, and test. This gives a no-overlap upper bound of 420\,832 sampled nodes per batch. Duplicate sampled nodes reduce the realized context. A linear projection followed by one GCN layer, batch normalization, and GELU supplies the attention encoder's input. The cross-method comparison trains for 13 epochs. Validation at epoch boundaries selects the checkpoint. Early stopping is disabled. Only epoch-level training loss and validation accuracy are recorded during the cross-method comparison.
 
-\quark{} uses ten routing bits per head and routing-loss weight $0.005$. The controller initializes $\lambda_{\mathrm{U}}=1.0$ and updates every 100 training steps. The selected 13-epoch configuration uses $u_{\mathrm{target}}=0.025$ and an upper bound of $100$ on $\lambda_{\mathrm{U}}$. The sweep (\cref{tab:products-controller-sweep}) uses the same upper bound except at targets $0.05$ and $0.10$, where the bound is $10$. This distinction does not bind for targets below $0.20$, but permits the $0.20$ controller to reach $\lambda_{\mathrm{U}}=10.862$.
+\quark{} uses ten routing bits per head and routing-loss weight $0.005$. The controller initializes $\lambda_{\mathrm{U}}=1.0$ and updates every 100 training steps. The selected 13-epoch configuration uses $u_{\mathrm{target}}=0.025$.
 
 \subsection{OpenABC-D protocol}
 \label{app:openabcd-protocol}
@@ -953,6 +956,8 @@ The sorted-chunk variant uses only this sorted local path: sort tokens by bucket
 
 \paragraph{Sorted chunks with projected bucket summaries}
 Alongside sorted local token attention, each active bucket applies scaled dot-product attention to the full-chunk $Q/K/V$ summaries of all chunks it intersects, then mean-pools the outputs into a bucket summary. The bucket summaries self-attend globally, and each token's bucket-local and global contexts are concatenated, passed through a shared linear projection, and added to its local output through a learned residual gate. Global attention is quadratic in $K$ rather than in $M$, but within-bucket attention contributes the $\sum_\kappa M_\kappa^2$ term in \cref{tab:complexity} and can remain quadratic in context length.
+
+Both summary-enhanced backends initialize the effective residual gate to $0.1$. In the main global chunk-summary runs, mean gates across layers and validation-selected checkpoints are $0.108$, $0.230$, and $0.075$ for MalNetTiny, OGBN-Products, and OpenABC-D, respectively. In each OGBN-Products run, layer 5 has the largest gate ($0.519$--$0.702$ across seeds), and layers 1, 7, and 8 are below $0.05$. The gate scales the summary residual. Its contribution relative to local attention also depends on the magnitudes of both outputs.
 
 \begin{figure}[t]
 \centering
@@ -1018,7 +1023,7 @@ Alongside sorted local token attention, each active bucket applies scaled dot-pr
 \end{scope}
 \node[quarkpurpleedge,align=left,anchor=west] at (7.55,-3.57) {sorted local chunks plus\\bucket-summary hierarchy;\\projected gated residual};
 \end{tikzpicture}}
-\caption{\textbf{Hard execution variants.} All variants use the same learned bucket IDs, shown as two-bit labels. Colors denote chunks. Sorted-chunk routing communicates only through local neighborhoods in the bucket-sorted order. Global chunk summaries add all-to-all communication among chunk summaries. Projected bucket summaries preserve the same sorted local token attention while adding a bucket-organized hierarchy: chunk summaries feed active bucket summaries, bucket summaries communicate globally, and bucket-local plus global-bucket contexts are projected and added back through a learned residual gate.}
+\caption{Hard execution variants. All variants use the same learned bucket IDs, shown as two-bit labels. Colors denote chunks. Sorted-chunk routing communicates only through local neighborhoods in the bucket-sorted order. Global chunk summaries add all-to-all communication among chunk summaries. Projected bucket summaries preserve the same sorted local token attention while adding a bucket-organized hierarchy: chunk summaries feed active bucket summaries, bucket summaries communicate globally, and bucket-local plus global-bucket contexts are projected and added back through a learned residual gate.}
 \label{fig:execution-variants}
 \end{figure}
 
