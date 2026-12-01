@@ -4,7 +4,7 @@
 [![Python 3.12][python-badge]](pyproject.toml)
 [![Lint and tests on main][checks-badge]][checks-workflow]
 
-**Yaniv Shulman** · arXiv release pending
+**Yaniv Shulman** · December 2026 · [Zenodo preprint](https://doi.org/10.5281/zenodo.24714915)
 
 [Paper source](paper/quark_attention.tex) · [Reproduction guide](docs/reproduction.md) · [Citation](#citation)
 
@@ -124,9 +124,21 @@ Development conventions and pull request guidance are in the [contributing guide
 
 For the implementation and experiment code, use the software citation in [CITATION.cff](CITATION.cff).
 
-Use this provisional manuscript reference while the paper's arXiv identifier and DOI are pending.
+For the paper, use the following reference to the [Zenodo preprint](https://doi.org/10.5281/zenodo.24714915).
 
-> Yaniv Shulman. *QuARK Attention: Learning Quantized K-Way Routing for Sparse Transformers*. Unpublished manuscript.
+```bibtex
+@misc{shulman_2026_24714915,
+  author       = {Shulman, Yaniv},
+  title        = {{QuARK Attention}: Learning Quantized {K-Way} Routing
+                  for Sparse Transformers},
+  month        = dec,
+  year         = {2026},
+  publisher    = {Zenodo},
+  version      = {1.0},
+  doi          = {10.5281/zenodo.24714915},
+  url          = {https://doi.org/10.5281/zenodo.24714915},
+}
+```
 
 ## License
 

@@ -17,9 +17,16 @@ keywords:
   - learned routing
   - graph benchmarks
 references:
-  - type: unpublished
+  - type: generic
     title: "QuARK Attention: Learning Quantized K-Way Routing for Sparse Transformers"
     authors:
       - family-names: Shulman
         given-names: Yaniv
-    notes: "Unpublished manuscript. arXiv identifier and DOI pending."
+    month: 12
+    year: 2026
+    publisher:
+      name: Zenodo
+    version: "1.0"
+    doi: "10.5281/zenodo.24714915"
+    url: "https://doi.org/10.5281/zenodo.24714915"
+    status: preprint
