@@ -106,3 +106,18 @@ def test_disabled_patience_still_selects_best_checkpoint() -> None:
     assert progress.record(value=0.5, epoch=2, global_step=6, kind="step").should_stop is False
     assert progress.checks_without_improvement == 1
     assert progress.best_global_step == 3
+
+
+def test_epoch_patience_counts_from_strict_improvement() -> None:
+    """Check at the deadline and restart the clock only when accuracy improves."""
+    progress = ValidationProgress(
+        metric="accuracy", patience=None, patience_delta=0.1, patience_min_epochs=0, patience_epochs=50
+    )
+    progress.record(value=0.2, epoch=25, global_step=25, kind="epoch")
+    progress.record(value=0.2, epoch=50, global_step=50, kind="epoch")
+    assert not progress.epoch_patience_due(epoch=74)
+    assert progress.epoch_patience_due(epoch=75)
+    assert progress.record(value=0.21, epoch=75, global_step=75, kind="epoch").is_best
+    assert not progress.epoch_patience_due(epoch=124)
+    assert progress.record(value=0.205, epoch=125, global_step=125, kind="epoch").should_stop
+    assert progress.best_epoch == 75

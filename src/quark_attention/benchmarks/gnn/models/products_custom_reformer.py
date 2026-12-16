@@ -24,12 +24,16 @@ class NodeReformer(nn.Module):
         config: ConfigCustomReformerEncoder,
         in_channels: int,
         num_classes: int,
+        use_batch_norm: bool = True,
+        use_gcn: bool = True,
     ) -> None:
         """
         Args:
             config: Custom Reformer encoder configuration.
             in_channels: Number of input node features.
             num_classes: Number of output node classes.
+            use_batch_norm: Whether to apply BatchNorm before GELU.
+            use_gcn: Whether to apply graph convolution after the input projection.
 
         Raises:
             ValueError: If dimensions or attention configuration are invalid.
@@ -53,8 +57,10 @@ class NodeReformer(nn.Module):
         gnn_emb_dim: int = config.hidden_size
         self.node_encoder: nn.Linear = nn.Linear(in_channels, gnn_emb_dim)
 
-        self.conv: GCNConv = GCNConv(gnn_emb_dim, gnn_emb_dim)
-        self.bn: nn.BatchNorm1d = nn.BatchNorm1d(gnn_emb_dim)
+        # Consume the same initialization draws so the ablation starts with identical shared weights.
+        conv = GCNConv(gnn_emb_dim, gnn_emb_dim)
+        self.conv: GCNConv | None = conv if use_gcn else None
+        self.bn: nn.Module = nn.BatchNorm1d(gnn_emb_dim) if use_batch_norm else nn.Identity()
 
         attn_type: Optional[str] = config.attn_layers[0]
 
@@ -95,9 +101,9 @@ class NodeReformer(nn.Module):
         """
         node_feats: torch.Tensor = self.node_encoder(data.x.to(dtype=torch.float))
 
-        updated_node_feats: torch.Tensor = self.conv(node_feats, data.edge_index)
-        updated_node_feats = self.bn(updated_node_feats)
-        hidden_states: torch.Tensor = torch.nn.functional.gelu(updated_node_feats)
+        if self.conv is not None:
+            node_feats = self.conv(node_feats, data.edge_index)
+        hidden_states: torch.Tensor = torch.nn.functional.gelu(self.bn(node_feats))
 
         inputs_embeds: torch.Tensor
         orig_attention_mask: torch.Tensor

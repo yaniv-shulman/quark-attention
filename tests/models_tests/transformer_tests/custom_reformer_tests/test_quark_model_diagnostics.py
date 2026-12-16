@@ -279,6 +279,24 @@ def test_positive_component_summaries_count_disconnected_groups() -> None:
     )
 
 
+def test_positive_components_exclude_noncontiguous_padding() -> None:
+    """Exclude padded bridges and count isolated valid nodes as components."""
+    mask = torch.zeros(1, 1, 6, 6, dtype=torch.bool)
+    mask[0, 0, 2, 0] = True
+    mask[0, 0, 2, 3] = True
+    mask[0, 0, 3, 4] = True
+    mask[0, 0, 5, 5] = True
+    summaries = _positive_component_summaries(
+        positive_mask=mask,
+        grouped_valid_mask=torch.tensor([[True, False, True, False, True, True]]),
+        eps=1e-12,
+    )
+    torch.testing.assert_close(summaries["largest_positive_component_fraction"], torch.tensor(0.5))
+    torch.testing.assert_close(summaries["positive_component_count"], torch.tensor(3.0))
+    torch.testing.assert_close(summaries["positive_component_count_fraction"], torch.tensor(0.75))
+    torch.testing.assert_close(summaries["positive_effective_component_count"], torch.tensor(8.0 / 3.0))
+
+
 def test_positive_component_summaries_average_item_head_groups_independently() -> None:
     positive_mask = torch.zeros(2, 2, 4, 4, dtype=torch.bool)
     grouped_valid_mask = torch.tensor([[True, True, True, True], [True, True, False, False]])

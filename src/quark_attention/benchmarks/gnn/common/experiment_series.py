@@ -49,6 +49,7 @@ def run_experiment_series(
     run_experiment: RunExperiment,
     effective_config: EffectiveConfig | None = None,
     public_config: Mapping[str, Any] | None = None,
+    device_name: str | None = None,
 ) -> None:
     """Run consecutive seeds and write per-run and aggregate results.
 
@@ -60,6 +61,7 @@ def run_experiment_series(
         run_experiment: Benchmark-specific function that runs one seed.
         effective_config: Optional serializer for the series and each completed run.
         public_config: Optional configuration values to include in the series log.
+        device_name: Explicit compute device, or automatic CUDA/CPU selection.
     """
     experiment_name = get_experiment_name(
         experiment_base_name=config.experiment_base_name,
@@ -79,7 +81,8 @@ def run_experiment_series(
     if public_config is not None:
         logger_qa.info(public_config)
 
-    device_name = "cuda" if torch.cuda.is_available() else "cpu"
+    if device_name is None:
+        device_name = "cuda" if torch.cuda.is_available() else "cpu"
     device = setup_single_device(device_name=device_name, device_id=0)
     if device.type == "cuda":
         torch.cuda.set_device(device)

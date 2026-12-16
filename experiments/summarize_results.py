@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 from statistics import median
+from typing import Any
 
 from quark_attention.context.context import get_out_dir
 
@@ -29,12 +30,15 @@ ROUTER_SHARING_ABLATIONS = (
     "quark_layerwise",
 )
 
+CITY_SUITES = {f"city-networks-{city}": city for city in ("paris", "shanghai", "la", "london")}
+
 SUITE_METHODS = {
     "malnet-tiny": METHODS,
     "openabc-d": METHODS,
     "products": METHODS,
     "malnet-ablations": ABLATIONS,
     "malnet-router-sharing": ("quark", *ROUTER_SHARING_ABLATIONS),
+    **dict.fromkeys(CITY_SUITES, METHODS),
 }
 
 ACCURACY = ("val_acc", "test_acc")
@@ -47,7 +51,7 @@ REGRESSION = (
 )
 
 
-def load_results(run_set: Path, label: str) -> list[dict[str, float]]:
+def load_results(run_set: Path, label: str) -> list[dict[str, Any]]:
     """
     Read saved seed results for one launcher label.
 
@@ -89,6 +93,8 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
     task_metrics = REGRESSION if regression else ACCURACY
     train_metric = "train_seconds_per_100_steps" if regression else "train_epoch_time_avg_seconds"
     summary: dict[str, dict[str, object]] = {}
+    city = CITY_SUITES.get(suite)
+    city_protocol: tuple[Any, ...] | None = None
 
     for label in labels:
         runs = load_results(run_set=run_set, label=label)
@@ -102,6 +108,37 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
 
         if sorted(run["seed"] for run in runs) != [52, 53, 54]:
             raise ValueError(f"{label} must contain exactly seeds 52, 53, and 54.")
+
+        if city is not None:
+            for run in runs:
+                if (
+                    run.get("dataset") != "city-networks"
+                    or run.get("city") != city
+                    or run.get("method") != label
+                    or run.get("phase") != "comparison"
+                    or run.get("context_mode") != "full_graph"
+                    or run.get("split_source") != "released"
+                    or run.get("precision") != "fp32"
+                    or run.get("instrumented") is not False
+                ):
+                    raise ValueError(f"{label} must contain ordinary full-graph comparison runs for {city}.")
+                shared = tuple(
+                    run.get(field)
+                    for field in (
+                        "split_sha256",
+                        "context_nodes",
+                        "padded_context_nodes",
+                        "protocol",
+                        "device",
+                        "gpu",
+                    )
+                )
+                if shared[0] is None or shared[3] is None:
+                    raise ValueError(f"{label} lacks City-Networks split or protocol provenance.")
+                if city_protocol is None:
+                    city_protocol = shared
+                if shared != city_protocol:
+                    raise ValueError("City-Networks results disagree on the split, context, device or shared protocol.")
 
         row: dict[str, object] = {}
 
@@ -126,6 +163,10 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
         row["peak_allocated_gib"] = max(run["gpu_memory_peak_allocated_max_mib"] for run in runs) / 1024
         row["model_parameters"] = int(runs[0]["model_parameters"])
         row["seeds"] = {str(int(run["seed"])): {metric: run[metric] for metric in task_metrics} for run in runs}
+        if city is not None:
+            row["split_sha256"] = runs[0]["split_sha256"]
+            row["context_nodes"] = runs[0]["context_nodes"]
+            row["padded_context_nodes"] = runs[0]["padded_context_nodes"]
         summary[label] = row
 
     return summary

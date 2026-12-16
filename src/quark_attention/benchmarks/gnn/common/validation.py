@@ -97,12 +97,14 @@ class ValidationProgress:
     Accuracy selects every strict improvement and resets patience for scores
     within tolerance below the best. Normalized MAE selects decreases larger
     than the tolerance and counts every other check after the initial epochs.
+    Epoch-based patience instead measures elapsed training since the best check.
     """
 
     metric: ValidationMetric
     patience: int | None
     patience_delta: float
     patience_min_epochs: int
+    patience_epochs: int | None = None
     best_metric: float = field(init=False)
     best_epoch: int | None = field(init=False, default=None)
     best_global_step: int | None = field(init=False, default=None)
@@ -112,6 +114,20 @@ class ValidationProgress:
 
     def __post_init__(self) -> None:
         self.best_metric = 0.0 if self.metric == "accuracy" else float("inf")
+
+    def epoch_patience_due(self, *, epoch: int) -> bool:
+        """Check whether training has reached the latest validation deadline.
+
+        Args:
+            epoch: Number of completed training epochs.
+
+        Returns:
+            Whether the elapsed-epoch limit requires a validation check.
+        """
+        if self.patience_epochs is None or self.best_epoch is None:
+            return False
+        start = max(self.best_epoch, self.patience_min_epochs)
+        return epoch - start >= self.patience_epochs
 
     def record(
         self,
@@ -145,6 +161,9 @@ class ValidationProgress:
             self.best_epoch = epoch
             self.best_global_step = global_step
             self.best_kind = kind
+
+        if self.patience_epochs is not None:
+            return ValidationDecision(is_best=is_best, should_stop=self.epoch_patience_due(epoch=epoch))
 
         if is_best or within_tolerance or epoch <= self.patience_min_epochs:
             self.checks_without_improvement = 0

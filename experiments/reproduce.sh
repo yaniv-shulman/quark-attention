@@ -4,7 +4,12 @@ set -euo pipefail
 usage() {
   printf '%s\n' 'Usage: bash experiments/reproduce.sh SUITE [--dry-run] [--method METHOD]' \
     'Suites: malnet-tiny, openabc-d, products, malnet-ablations, malnet-router-sharing,' \
-    '        malnet-diagnostics, products-diagnostics' \
+    '        malnet-diagnostics, products-diagnostics, city-networks-{paris,shanghai,la,london}' \
+    'City options: --phase preliminary|profile|diagnostics|comparison, --num-epochs N, --validate-every-epochs N' \
+    'City model options: --random-walk-pe, --no-gcn' \
+    'City diagnostics option: --tensorboard-log-steps N' \
+    'City QuARK option: --quark-routing-loss-weight W' \
+    'City stopping options: --patience-epochs N or --disable-early-stopping' \
     'Comparison methods: quark, lsh, performer, linear_transformer, efficient_attention, isab'
 }
 
@@ -20,6 +25,15 @@ fi
 shift
 dry_run=false
 method=""
+city_phase=""
+city_epochs=""
+city_validation=""
+city_log_steps=""
+city_patience_epochs=""
+city_stop_disabled=false
+city_quark_loss_weight=""
+city_random_walk_pe=false
+city_no_gcn=false
 while (($# > 0)); do
   case "$1" in
     --dry-run)
@@ -29,6 +43,42 @@ while (($# > 0)); do
     --method)
       method="${2:?Supply a method name.}"
       shift 2
+      ;;
+    --phase)
+      city_phase="${2:?Supply a City-Networks phase.}"
+      shift 2
+      ;;
+    --num-epochs)
+      city_epochs="${2:?Supply a City-Networks epoch count.}"
+      shift 2
+      ;;
+    --validate-every-epochs)
+      city_validation="${2:?Supply a City-Networks validation cadence.}"
+      shift 2
+      ;;
+    --tensorboard-log-steps)
+      city_log_steps="${2:?Supply a City-Networks diagnostic logging cadence.}"
+      shift 2
+      ;;
+    --patience-epochs)
+      city_patience_epochs="${2:?Supply a City-Networks patience in epochs.}"
+      shift 2
+      ;;
+    --disable-early-stopping)
+      city_stop_disabled=true
+      shift
+      ;;
+    --quark-routing-loss-weight)
+      city_quark_loss_weight="${2:?Supply a QuARK routing-loss weight.}"
+      shift 2
+      ;;
+    --random-walk-pe)
+      city_random_walk_pe=true
+      shift
+      ;;
+    --no-gcn)
+      city_no_gcn=true
+      shift
       ;;
     *)
       usage >&2
@@ -44,7 +94,7 @@ source "${root}/configure.sh"
 
 methods=(quark lsh performer linear_transformer efficient_attention isab)
 if [[ -n "${method}" ]]; then
-  if [[ ! "${suite}" =~ ^(malnet-tiny|openabc-d|products)$ ||
+  if [[ ! "${suite}" =~ ^(malnet-tiny|openabc-d|products|city-networks-(paris|shanghai|la|london))$ ||
     ! "${method}" =~ ^(quark|lsh|performer|linear_transformer|efficient_attention|isab)$ ]]; then
     usage >&2
     exit 2
@@ -75,11 +125,61 @@ case "${suite}" in
       stopping=(--patience 7)
     fi
     ;;
+  city-networks-paris | city-networks-shanghai | city-networks-la | city-networks-london)
+    dataset=city_networks
+    runner=run_city_networks_exp
+    city="${suite#city-networks-}"
+    city_phase="${city_phase:-preliminary}"
+    if [[ ! "${city_phase}" =~ ^(preliminary|profile|diagnostics|comparison)$ ]]; then
+      printf 'Choose a City-Networks phase: preliminary, profile, diagnostics or comparison.\n' >&2
+      exit 2
+    fi
+    if [[ -n "${city_log_steps}" && ("${city_phase}" != diagnostics || ! "${city_log_steps}" =~ ^[1-9][0-9]*$) ]]; then
+      printf '%s\n' '--tensorboard-log-steps requires the City-Networks diagnostics phase and a positive interval.' >&2
+      exit 2
+    fi
+    if [[ -n "${city_quark_loss_weight}" ]]; then
+      if [[ ! "${city_quark_loss_weight}" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$ ||
+        (-n "${method}" && "${method}" != quark) ]]; then
+        printf '%s\n' '--quark-routing-loss-weight requires QuARK and a nonnegative number.' >&2
+        exit 2
+      fi
+    fi
+    if [[ "${city_phase}" == comparison && -z "${city_epochs}" ]]; then
+      printf 'City-Networks comparisons require an explicit --num-epochs.\n' >&2
+      exit 2
+    fi
+    epochs="${city_epochs:-5}"
+    city_validation="${city_validation:-1}"
+    if [[ ! "${epochs}" =~ ^[1-9][0-9]*$ || ! "${city_validation}" =~ ^[1-9][0-9]*$ ]]; then
+      printf 'City-Networks epoch count and validation cadence must be positive integers.\n' >&2
+      exit 2
+    fi
+    if [[ -n "${city_patience_epochs}" &&
+      ("${city_stop_disabled}" == true || ! "${city_patience_epochs}" =~ ^[1-9][0-9]*$) ]]; then
+      printf '%s\n' '--patience-epochs requires a positive interval and early stopping enabled.' >&2
+      exit 2
+    fi
+    if [[ "${city_stop_disabled}" == false && "${city_phase}" =~ ^(preliminary|diagnostics)$ ]]; then
+      city_patience_epochs="${city_patience_epochs:-50}"
+    fi
+    stopping=(--disable-early-stopping)
+    if [[ -n "${city_patience_epochs}" ]]; then
+      stopping=(--patience-epochs "${city_patience_epochs}" --patience-min-epochs 0)
+    fi
+    ;;
   *)
     usage >&2
     exit 2
     ;;
 esac
+
+if [[ "${dataset}" != city_networks &&
+  (-n "${city_phase}${city_epochs}${city_validation}${city_log_steps}${city_patience_epochs}${city_quark_loss_weight}" ||
+  "${city_stop_disabled}" == true || "${city_random_walk_pe}" == true || "${city_no_gcn}" == true) ]]; then
+  usage >&2
+  exit 2
+fi
 
 run_set="${RUN_SET_NAME:-${suite}_$(date -u +%Y%m%dT%H%M%SZ)}"
 if [[ ! "${run_set}" =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]]; then
@@ -87,8 +187,11 @@ if [[ ! "${run_set}" =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]]; then
   exit 2
 fi
 experiments_dir="${QUA_OUT_DIR}/experiments/${run_set}"
+if [[ "${dataset}" == city_networks ]]; then
+  experiments_dir="${QUA_OUT_DIR}/experiments/city-networks/${city}/${city_phase}/${run_set}"
+fi
 if [[ "${dry_run}" == false ]]; then
-  mkdir -p -- "${QUA_OUT_DIR}/experiments"
+  mkdir -p -- "$(dirname -- "${experiments_dir}")"
   mkdir -- "${experiments_dir}"
   printf 'Results directory: %s\n' "${experiments_dir}"
 fi
@@ -162,5 +265,37 @@ case "${suite}" in
         --quark-target-utilization "${target}" --quark-uniformity-weight-max "${max_weight}"
     done
     run_variant lsh lsh 52 1
+    ;;
+  city-networks-paris | city-networks-shanghai | city-networks-la | city-networks-london)
+    repeats=1
+    if [[ "${city_phase}" == comparison ]]; then
+      repeats=3
+    fi
+    logging=(--disable-tensorboard)
+    if [[ "${city_phase}" == preliminary ]]; then
+      logging=(--tensorboard-log-steps 0)
+    elif [[ "${city_phase}" == diagnostics ]]; then
+      logging=(--tensorboard-log-steps "${city_log_steps:-10}")
+    fi
+    model_options=()
+    if [[ "${city_random_walk_pe}" == true ]]; then
+      model_options+=(--random-walk-pe)
+    fi
+    if [[ "${city_no_gcn}" == true ]]; then
+      model_options+=(--no-gcn)
+    fi
+    failed=0
+    for variant in "${methods[@]}"; do
+      method_options=()
+      if [[ "${variant}" == quark && -n "${city_quark_loss_weight}" ]]; then
+        method_options=(--quark-routing-loss-weight "${city_quark_loss_weight}")
+      fi
+      if ! run_variant "${variant}" "${variant}" 52 "${repeats}" \
+        --city "${city}" --phase "${city_phase}" --validate-every-epochs "${city_validation}" \
+        "${logging[@]}" "${model_options[@]}" "${method_options[@]}"; then
+        failed=1
+      fi
+    done
+    exit "${failed}"
     ;;
 esac

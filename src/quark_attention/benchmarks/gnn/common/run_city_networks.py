@@ -1,0 +1,504 @@
+"""Train the Products-style node model on one complete City-Networks graph."""
+
+import json
+import platform
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, Any
+
+import torch
+import torch_geometric
+from torch.nn import functional as F
+from torch.optim.lr_scheduler import LRScheduler
+from torch_geometric.data import Data
+from tqdm import trange
+
+from quark_attention.benchmarks.gnn.city_networks_data import CLASSES, RANDOM_WALK_STEPS, CityGraph
+from quark_attention.benchmarks.gnn.common.experiment_config import ExperimentConfig
+from quark_attention.benchmarks.gnn.common.experiment_persistence import (
+    save_best_model_checkpoint,
+    save_run_result,
+)
+from quark_attention.benchmarks.gnn.common.run_node_prop import _weighted_quark_auxiliary_losses
+from quark_attention.benchmarks.gnn.common.train import get_cosine_schedule_with_warmup, log_step_to_tensorboard
+from quark_attention.benchmarks.gnn.common.validation import ValidationProgress
+from quark_attention.benchmarks.gnn.models.products_custom_reformer import NodeReformer
+from quark_attention.models.transformer.custom_reformer.config import ConfigCustomReformerEncoder
+from quark_attention.utils import tensorboard_logger
+from quark_attention.utils.gnn_common import clone_state_dict_to_cpu, resolve_patience_min_epochs
+from quark_attention.utils.logs import logger_qa
+from quark_attention.utils.tensorboard_logger import (
+    close_and_destroy_summary_writer,
+    create_summary_writer,
+    record_summary,
+    tensorboard_logs,
+    write_scalar_summaries,
+    write_summaries,
+)
+
+MIB = 1024**2
+
+
+class CityExperimentConfig(ExperimentConfig):
+    """Resolved full-graph runner settings."""
+
+    city: str
+    phase: str
+    method: str
+    learning_rate: float
+    weight_decay: float
+    warmup_steps_fraction: float
+    grad_clip_norm: float
+    use_batch_norm: bool
+    use_gcn: bool
+    validation_every_epochs: int
+    patience_epochs: int | None
+    timing_warmup_steps: int
+    random_walk_pe: bool
+    split_seed: int | None
+    device_name: str | None
+    reformer_config: ConfigCustomReformerEncoder
+
+
+@dataclass(frozen=True)
+class SplitTargets:
+    """Node IDs and corresponding labels for exactly one split."""
+
+    indices: torch.Tensor
+    labels: torch.Tensor
+
+
+@dataclass(frozen=True)
+class NodeMetrics:
+    """Classification loss and accuracy on one labeled subset."""
+
+    loss: float
+    accuracy: float
+
+
+def split_targets(graph: CityGraph, *, device: torch.device) -> tuple[SplitTargets, SplitTargets, SplitTargets]:
+    """Move each split's indices and corresponding labels to the compute device.
+
+    Args:
+        graph: Validated CPU graph in release node order.
+        device: Training and evaluation device.
+
+    Returns:
+        Training, validation, and test targets in that order.
+    """
+    train, val, test = (
+        SplitTargets(mask.nonzero(as_tuple=True)[0].to(device), graph.labels[mask].to(device)) for mask in graph.masks
+    )
+    return train, val, test
+
+
+def model_input(graph: CityGraph, *, device: torch.device) -> Data:
+    """Provide a label-free full graph to the existing Products model.
+
+    Args:
+        graph: Validated graph containing all nodes and directed edges.
+        device: Training and evaluation device.
+
+    Returns:
+        PyG input with every node treated as an output node in release order.
+    """
+    return Data(x=graph.features.to(device), edge_index=graph.edges.to(device), batch_size=graph.features.shape[0])
+
+
+def masked_metrics(logits: torch.Tensor, targets: SplitTargets) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute cross-entropy and top-1 accuracy over one split.
+
+    Args:
+        logits: Predictions with shape [all_nodes, classes] in release order.
+        targets: Indices into the full graph and their matching labels.
+
+    Returns:
+        Scalar cross-entropy and scalar fraction of correct predictions.
+    """
+    selected = logits.index_select(0, targets.indices)
+    loss = F.cross_entropy(selected, targets.labels)
+    accuracy = (selected.detach().argmax(dim=-1) == targets.labels).float().mean()
+    return loss, accuracy
+
+
+def train_step(
+    *,
+    model: NodeReformer,
+    data: Data,
+    targets: SplitTargets,
+    optimizer: torch.optim.Optimizer,
+    scheduler: LRScheduler,
+    grad_clip_norm: float,
+    record_diagnostics: bool,
+) -> tuple[NodeMetrics, float, float]:
+    """Update once from the full graph and the training labels.
+
+    Args:
+        model: Common node-classification Transformer.
+        data: Label-free full graph with one output per node.
+        targets: Training node indices and labels.
+        optimizer: Optimizer to step once.
+        scheduler: Learning-rate schedule to step after the optimizer.
+        grad_clip_norm: Maximum global gradient norm.
+        record_diagnostics: Enable the existing routing summaries for this step.
+
+    Returns:
+        Supervised metrics, weighted routing loss, and total objective.
+    """
+    model.train()
+    optimizer.zero_grad(set_to_none=True)
+    tensorboard_logger.should_record_step_summaries = record_diagnostics
+    try:
+        logits, outputs = model(data=data)
+    finally:
+        tensorboard_logger.should_record_step_summaries = False
+    supervised, accuracy = masked_metrics(logits, targets)
+    auxiliary = _weighted_quark_auxiliary_losses(model=model, encoder_outputs=outputs, device=logits.device)
+    total = supervised + auxiliary
+    total.backward()
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip_norm, error_if_nonfinite=True)
+    if not torch.isfinite(total.detach()).item():
+        raise FloatingPointError(f"Nonfinite City-Networks objective (gradient norm {norm.item()}).")
+    optimizer.step()
+    scheduler.step()
+    return NodeMetrics(supervised.item(), accuracy.item()), auxiliary.item(), total.item()
+
+
+@torch.no_grad()
+def evaluate(model: NodeReformer, data: Data, targets: SplitTargets) -> NodeMetrics:
+    """Run a label-free full-graph forward pass and score one held-out split.
+
+    Args:
+        model: Common node-classification Transformer.
+        data: Label-free full graph in release order.
+        targets: Validation or test indices and labels.
+
+    Returns:
+        Loss and accuracy over the requested split.
+    """
+    model.eval()
+    logits, _ = model(data=data)
+    loss, accuracy = masked_metrics(logits, targets)
+    return NodeMetrics(loss.item(), accuracy.item())
+
+
+def restore_best_checkpoint(*, model: NodeReformer, checkpoint_path: Path) -> dict[str, Any]:
+    """Restore saved weights and controller state without requiring the original device.
+
+    Args:
+        model: A model with the same attention config and dimensions.
+        checkpoint_path: Saved validation-selected checkpoint.
+
+    Returns:
+        Selection metadata from the checkpoint.
+    """
+    payload = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    model.load_state_dict(payload["model_state_dict"])
+    metadata: dict[str, Any] = payload["metadata"]
+    return metadata
+
+
+def protocol_settings(config: CityExperimentConfig) -> dict[str, Any]:
+    """Return the shared settings that must agree across comparison methods."""
+    model = config.reformer_config
+    attention = model.config_attention
+    if attention is None:
+        raise ValueError("City-Networks requires an attention configuration.")
+    return {
+        "num_epochs": config.num_epochs,
+        "validation_every_epochs": config.validation_every_epochs,
+        "patience": config.patience,
+        "patience_epochs": config.patience_epochs,
+        "patience_delta": config.patience_delta,
+        "patience_min_epochs": resolve_patience_min_epochs(config),
+        "learning_rate": config.learning_rate,
+        "weight_decay": config.weight_decay,
+        "warmup_steps_fraction": config.warmup_steps_fraction,
+        "grad_clip_norm": config.grad_clip_norm,
+        "timing_warmup_steps": config.timing_warmup_steps,
+        "hidden_size": model.hidden_size,
+        "feed_forward_size": model.feed_forward_size,
+        "num_layers": len(model.attn_layers),
+        "num_heads": attention.num_attn_heads,
+        "head_dim": attention.attn_head_size,
+        "chunk_length": attention.attn_chunk_length,
+        "trunk_dropout": model.hidden_dropout_prob,
+        "use_batch_norm": config.use_batch_norm,
+        "use_gcn": config.use_gcn,
+        "random_walk_pe_steps": RANDOM_WALK_STEPS if config.random_walk_pe else 0,
+    }
+
+
+def _synchronize(device: torch.device) -> None:
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+
+
+def _peak_mib(device: torch.device) -> float:
+    return torch.cuda.max_memory_allocated(device) / MIB if device.type == "cuda" else 0.0
+
+
+def _write_history(history: IO[str], row: dict[str, int | float]) -> None:
+    history.write(json.dumps(row) + "\n")
+    history.flush()
+
+
+def _fit(
+    *,
+    graph: CityGraph,
+    config: CityExperimentConfig,
+    device: torch.device,
+    checkpoint_path: Path,
+    history: IO[str],
+    status: dict[str, Any],
+) -> dict[str, Any]:
+    data = model_input(graph, device=device)
+    train, val, test = split_targets(graph, device=device)
+    model = NodeReformer(
+        config=config.reformer_config,
+        in_channels=graph.features.shape[1],
+        num_classes=CLASSES,
+        use_batch_norm=config.use_batch_norm,
+        use_gcn=config.use_gcn,
+    ).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
+    scheduler = get_cosine_schedule_with_warmup(
+        optimizer, int(config.num_epochs * config.warmup_steps_fraction), config.num_epochs
+    )
+    validation = ValidationProgress(
+        metric="accuracy",
+        patience=config.patience,
+        patience_delta=config.patience_delta,
+        patience_min_epochs=resolve_patience_min_epochs(config),
+        patience_epochs=config.patience_epochs,
+    )
+    validation.best_metric = float("-inf")  # A first validation of exactly zero still selects a checkpoint.
+    step_times: list[float] = []
+    validation_times: list[float] = []
+    best_val_loss = float("nan")
+    training = NodeMetrics(float("nan"), float("nan"))
+    routing_loss = float("nan")
+    total_loss = float("nan")
+    for epoch in trange(1, config.num_epochs + 1, desc="City-Networks", disable=config.disable_tqdm):
+        status["stage"] = "train"
+        diagnostic_step = log_step_to_tensorboard(
+            log_to_tensorboard=config.log_to_tensorboard_global,
+            tensorboard_log_steps=config.tensorboard_log_steps,
+            global_step=epoch - 1,
+        )
+        tensorboard_logs["global_step"] = epoch - 1
+        learning_rate = scheduler.get_last_lr()[0]
+        _synchronize(device)
+        start = time.perf_counter()
+        training, routing_loss, total_loss = train_step(
+            model=model,
+            data=data,
+            targets=train,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            grad_clip_norm=config.grad_clip_norm,
+            record_diagnostics=diagnostic_step,
+        )
+        _synchronize(device)
+        step_times.append(time.perf_counter() - start)
+        status["optimizer_steps"] = epoch
+        write_scalar_summaries(
+            step=epoch,
+            scalars={
+                "train/epoch/loss": total_loss,
+                "train/epoch/loss_pred": training.loss,
+                "train/epoch/acc": training.accuracy,
+                "train/epoch/loss_attention_bucket_routing": routing_loss,
+                "train/epoch/lr": learning_rate,
+            },
+        )
+        row: dict[str, int | float] = {
+            "epoch": epoch,
+            "optimizer_step": epoch,
+            "train_loss": training.loss,
+            "train_accuracy": training.accuracy,
+            "weighted_routing_loss": routing_loss,
+            "total_loss": total_loss,
+            "train_seconds": step_times[-1],
+        }
+        if diagnostic_step:
+            for name, value in row.items():
+                record_summary(f"train/step/{name}", value)
+            write_summaries(global_step=epoch - 1)
+        should_validate = (
+            epoch % config.validation_every_epochs == 0
+            or epoch == config.num_epochs
+            or validation.epoch_patience_due(epoch=epoch)
+        )
+        if not should_validate:
+            _write_history(history, row)
+            continue
+
+        status["stage"] = "validation"
+        _synchronize(device)
+        start = time.perf_counter()
+        measured = evaluate(model, data, val)
+        _synchronize(device)
+        validation_times.append(time.perf_counter() - start)
+        write_scalar_summaries(
+            step=epoch,
+            scalars={"validate/epoch/loss": measured.loss, "validate/epoch/acc": measured.accuracy},
+            flush=True,
+        )
+        row.update(val_loss=measured.loss, val_acc=measured.accuracy, val_seconds=validation_times[-1])
+        _write_history(history, row)
+        logger_qa.info(
+            "Step %d: train loss %.5f, train acc %.4f, val loss %.5f, val acc %.4f, train %.3fs, val %.3fs",
+            epoch,
+            training.loss,
+            training.accuracy,
+            measured.loss,
+            measured.accuracy,
+            step_times[-1],
+            validation_times[-1],
+        )
+        decision = validation.record(value=measured.accuracy, epoch=epoch, global_step=epoch, kind="epoch")
+        if decision.is_best:
+            best_val_loss = measured.loss
+            save_best_model_checkpoint(
+                checkpoint_path=checkpoint_path,
+                model_state_dict=clone_state_dict_to_cpu(model=model),
+                metadata={
+                    "city": config.city,
+                    "method": config.method,
+                    "split_sha256": status["split_sha256"],
+                    "best_epoch": epoch,
+                    "global_step": epoch,
+                    "best_val_metric": measured.accuracy,
+                    "best_val_loss": measured.loss,
+                },
+            )
+        if decision.should_stop and epoch < config.num_epochs:
+            logger_qa.info("Early stopping at epoch %d (best validation epoch %s).", epoch, validation.best_epoch)
+            break
+
+    status["stage"] = "restore"
+    # Release gradient and optimizer buffers before evaluating the restored checkpoint.
+    optimizer.zero_grad(set_to_none=True)
+    del scheduler, optimizer
+    restore_best_checkpoint(model=model, checkpoint_path=checkpoint_path)
+    if config.phase in ("comparison", "smoke"):
+        status["stage"] = "test"
+        tested = evaluate(model, data, test)
+        status.update(test_acc=tested.accuracy, test_loss=tested.loss)
+    timing_steps = step_times[config.timing_warmup_steps :]
+    average_train = sum(step_times) / len(step_times)
+    steady = sum(timing_steps) / len(timing_steps) if len(timing_steps) > 0 else None
+    status.update(
+        stage="completed",
+        optimizer_steps=len(step_times),
+        epochs_trained=len(step_times),
+        stopped_early=len(step_times) < config.num_epochs,
+        best_epoch=validation.best_epoch,
+        best_global_step=validation.best_global_step,
+        best_validation_kind="epoch",
+        train_loss=training.loss,
+        train_acc=training.accuracy,
+        train_total_loss=total_loss,
+        weighted_routing_loss=routing_loss,
+        val_acc=validation.best_metric,
+        val_loss=best_val_loss,
+        model_parameters=sum(parameter.numel() for parameter in model.parameters()),
+        train_epoch_time_avg_seconds=average_train,
+        train_seconds_per_step=average_train,
+        steady_state_train_seconds_per_step=steady,
+        measured_steady_state_steps=len(timing_steps),
+        validation_seconds_per_pass=sum(validation_times) / len(validation_times),
+        validation_passes=len(validation_times),
+        gpu_memory_peak_allocated_max_mib=_peak_mib(device),
+    )
+    return status
+
+
+def run_city_networks_experiment(
+    *,
+    graph: CityGraph,
+    config: CityExperimentConfig,
+    experiment_dir: Path,
+    device: torch.device,
+    best_model_checkpoint_path: Path,
+) -> dict[str, Any]:
+    """Run one seed and persist metrics, timing, and any GPU OOM failure.
+
+    Args:
+        graph: Validated full CPU graph and immutable split.
+        config: Resolved City-Networks settings for this run series.
+        experiment_dir: Output directory for this seed.
+        device: CPU or CUDA device.
+        best_model_checkpoint_path: Destination for the validation-selected weights.
+
+    Returns:
+        Result metadata and metrics in the repository's run-result format.
+    """
+    started = time.perf_counter()
+    properties = torch.cuda.get_device_properties(device) if device.type == "cuda" else None
+    if properties is not None:
+        torch.cuda.reset_peak_memory_stats(device)
+    output: dict[str, Any] = {
+        "dataset": "city-networks",
+        "city": "synthetic" if config.phase == "smoke" else config.city,
+        "method": config.method,
+        "phase": config.phase,
+        "context_mode": "full_graph",
+        "context_nodes": graph.features.shape[0],
+        "input_features": graph.features.shape[1],
+        "padded_context_nodes": config.reformer_config.max_sequence_length,
+        "split_source": graph.split_source,
+        "split_seed": graph.split_seed,
+        "split_counts": graph.split_counts,
+        "split_sha256": graph.split_sha256,
+        "split_masks_file": "split_masks.pt",
+        "precision": "fp32",
+        "instrumented": config.tensorboard_log_steps > 0,
+        "protocol": protocol_settings(config),
+        "device": device.type,
+        "gpu": properties.name if properties is not None else None,
+        "gpu_memory_total_mib": properties.total_memory / MIB if properties is not None else None,
+        "torch": str(torch.__version__),
+        "torch_geometric": torch_geometric.__version__,
+        "cuda": torch.version.cuda,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "stage": "construction",
+        "optimizer_steps": 0,
+    }
+    if config.log_to_tensorboard_global:
+        create_summary_writer(tensorboard_logs_dir=experiment_dir / "tensorboard_logs")
+    try:
+        with (experiment_dir / "history.jsonl").open("x") as history:
+            split_path = experiment_dir / output["split_masks_file"]
+            temporary_split_path = split_path.with_suffix(".tmp")
+            torch.save(dict(zip(graph.split_names, graph.masks, strict=True)), temporary_split_path)
+            temporary_split_path.replace(split_path)
+            _fit(
+                graph=graph,
+                config=config,
+                device=device,
+                checkpoint_path=best_model_checkpoint_path,
+                history=history,
+                status=output,
+            )
+    except torch.cuda.OutOfMemoryError as error:
+        save_run_result(
+            run_result_path=experiment_dir / "failure.json",
+            result={
+                **output,
+                "status": "out_of_memory",
+                "gpu_memory_peak_allocated_max_mib": _peak_mib(device),
+                "error": str(error),
+            },
+        )
+        raise
+    finally:
+        tensorboard_logs.clear()
+        tensorboard_logs["global_step"] = 0
+        if tensorboard_logger.writer is not None:
+            close_and_destroy_summary_writer()
+    output["wall_time_seconds"] = time.perf_counter() - started
+    return output

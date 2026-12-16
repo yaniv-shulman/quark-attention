@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -59,6 +60,22 @@ def close_and_destroy_summary_writer() -> None:
     writer.close()
     writer = None
     logger_qa.info("Closed tensorboard writer.")
+
+
+def write_scalar_summaries(*, step: int, scalars: Mapping[str, float], flush: bool = False) -> None:
+    """Write a set of scalar events directly to the active benchmark writer.
+
+    Args:
+        step: Shared epoch or optimizer-step coordinate for the scalar values.
+        scalars: Mapping of TensorBoard tags to values.
+        flush: Whether to make the events immediately visible.
+    """
+    if writer is None:
+        return
+    for key, value in scalars.items():
+        writer.add_scalar(key, value, step)
+    if flush:
+        writer.flush()
 
 
 def write_summaries(global_step: int) -> None:
