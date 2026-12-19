@@ -56,7 +56,7 @@ for preliminary or diagnostic runs. Profiling uses training and validation metri
 | --- | --- |
 | QuARK | Shared routing, global chunk summaries, 10 bits, 64-token chunks with one neighbor each side |
 | LSH / Reformer | One hash round, factorized 64 by 64 buckets, same chunk geometry |
-| Performer | 621 positive random features for the width-128 head |
+| Performer | 266 positive random features per head, matching the published QuARK benchmarks |
 | Linear Transformer | Deterministic ELU+1 features |
 | Efficient Attention | Softmax-normalized factorized attention |
 | ISAB | 32 inducing points |
@@ -77,6 +77,43 @@ Use `--patience` to stop after a specified number of validation checks without a
 GraphGPS on CUDA offloads tensors saved for backward to CPU by default, as in the pilots. GPU peak allocation
 omits that host memory. Use the same placement policy for all methods in a timing comparison.
 
+### Planned Paris attention sensitivity checks
+
+Keep the full graph, split, GraphGPS architecture, optimizer, and training budget fixed. Compare one
+attention setting at a time on seed 0. Use validation accuracy and training time to decide whether to
+carry a setting into the three-seed comparison.
+
+| Method | Setting to vary | Planned check |
+| --- | --- | --- |
+| LSH / Reformer | Hash rounds | Compare 1 and 2 at 4,096 buckets. Try 3 or 4 if 2 improves validation enough. |
+| Performer | FAVOR+ random feature count | Use 266 across seeds. |
+| ISAB | Number of learned inducing points | Compare 32 and 64 after profiling both settings. |
+| Linear Transformer | Deterministic ELU+1 feature map | Keep the existing operator and shared attention dimensions. |
+| Efficient Attention | Softmax normalization | Keep the existing operator and shared dimensions. |
+
+Keep the chunk neighborhood fixed and use the same number of hashes during training and evaluation.
+Profile full-Paris memory and runtime for two hashes before committing to the full training budget.
+The current LSH routing diagnostics cover one hash only. Set the ISAB count with `--isab-num-inducing-points`.
+Use the same backward tensor placement in both ISAB runs.
+
+Run the ISAB sweep with the shared settings from the archived seed-0 QuARK pilot with fixed uniformity
+weight 2.0. Use a 10,000-step cap, validate at step 1 and every 100 steps, and stop after 25 validation
+checks without a strict accuracy improvement. Offload tensors saved for backward to CPU and score the
+test split at the validation-selected checkpoint. Use the same protocol for the LSH sensitivity check.
+
+```bash
+source ./configure.sh
+export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+for points in 32 64; do
+  poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
+    --city paris --config city_networks_isab --backbone graphgps --phase diagnostics --device cuda \
+    --seed 0 --num-experiments 1 --num-epochs 10000 --validate-every-epochs 100 \
+    --patience 25 --patience-delta 0 --patience-min-epochs 0 \
+    --isab-num-inducing-points "$points" --offload-saved-tensors \
+    --tensorboard-log-steps 100 --evaluate-test --unique-postfix "points-$points"
+done
+```
+
 ## Run and aggregate
 
 Install the existing dependencies with Python 3.12 and Poetry. City-Networks uses full-graph PyG operators and
@@ -89,9 +126,10 @@ poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_network
   --phase smoke --config city_networks_quark --num-epochs 2
 bash experiments/reproduce.sh city-networks-paris --dry-run
 bash experiments/reproduce.sh city-networks-paris --method quark
+bash experiments/reproduce.sh city-networks-paris --method performer
 ```
 
-The two launcher commands describe and run the 10,000-update default protocol. To measure full-context
+The launcher commands describe and run the 10,000-update default protocol. To measure full-context
 feasibility, run the following five-update suite. Set a distinct `RUN_SET_NAME` per invocation. The launcher
 preserves each method log and continues with the next method on failure.
 

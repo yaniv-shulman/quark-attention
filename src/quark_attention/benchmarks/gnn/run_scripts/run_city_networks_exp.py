@@ -98,6 +98,7 @@ def _parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--quark-routing-loss-weight", type=float, help="Weight of the full QuARK routing loss.")
     parser.add_argument("--lsh-bucket-factors", nargs="+", type=int, help="Override LSH bucket factorization.")
+    parser.add_argument("--isab-num-inducing-points", type=int, help="Override the number of learned inducing points.")
     parser.set_defaults(patience=None, patience_delta=None, patience_min_epoch_fraction=None)
     return parser
 
@@ -417,6 +418,12 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
 
     _quark_overrides(config, args, parser)
     _lsh_overrides(config, args.lsh_bucket_factors, parser)
+    if args.isab_num_inducing_points is not None:
+        attention = config.reformer_config.config_attention
+        if config.method != "isab" or attention is None or args.isab_num_inducing_points < 1:
+            parser.error("--isab-num-inducing-points requires ISAB and a positive integer.")
+        attention.isab_num_inducing_points = args.isab_num_inducing_points
+
     _validate_options(config, parser)
     return config
 

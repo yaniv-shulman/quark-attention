@@ -618,7 +618,7 @@ class TransformerAttention(nn.Module):
                 dim=config.hidden_size,
                 heads=attention_config.num_attn_heads,
                 dim_head=attention_config.attn_head_size,
-                nb_features=None,
+                nb_features=attention_config.performer_num_random_features,
                 dropout=attention_config.attn_probs_dropout_prob,
                 qkv_bias=False,
             )

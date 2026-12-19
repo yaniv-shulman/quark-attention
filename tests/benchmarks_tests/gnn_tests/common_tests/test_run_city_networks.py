@@ -188,6 +188,8 @@ def test_controller_interval_and_checkpoint_state(tmp_path: Path) -> None:
         ["--quark-fixed-uniformity-weight", "1", "--quark-target-utilization", "0.1"],
         ["--quark-num-bits", "31"],
         ["--config", "city_networks_lsh", "--lsh-bucket-factors", "15", "16"],
+        ["--isab-num-inducing-points", "64"],
+        ["--config", "city_networks_isab", "--isab-num-inducing-points", "0"],
     ),
 )
 def test_runner_rejects_incompatible_settings(args: list[str]) -> None:

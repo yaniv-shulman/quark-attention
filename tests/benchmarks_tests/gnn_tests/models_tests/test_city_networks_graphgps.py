@@ -13,7 +13,9 @@ from quark_attention.benchmarks.gnn.city_networks_data import synthetic_city_gra
 from quark_attention.benchmarks.gnn.common import run_city_networks as training
 from quark_attention.benchmarks.gnn.models.city_networks_graphgps import CityGraphGPS, GraphGPSLayer
 from quark_attention.benchmarks.gnn.run_scripts import run_city_networks_exp as runner
+from quark_attention.models.transformer.custom_reformer.isab_attention import ISABAttention
 from quark_attention.models.transformer.custom_reformer.model import CustomReformerEncoder
+from quark_attention.models.transformer.custom_reformer.performer_attention import PerformerAttention
 from quark_attention.models.transformer.custom_reformer.quark_attention import QuarkAttention
 
 METHODS = ("quark", "lsh", "performer", "linear_transformer", "efficient_attention", "isab")
@@ -75,6 +77,11 @@ def test_attention_swap_preserves_shared_parameters_and_processes_every_node(
 
     data = training.model_input(graph, device=torch.device("cpu"))
     first = model.trunk.layers[0]
+    if method == "performer":
+        performer = first.attention.self_attention
+        assert isinstance(performer, PerformerAttention)
+        assert performer.fast_attention.projection_matrix_tensor.shape == (266, 16)
+
     attention = mocker.spy(first.attention, "forward")
     with torch.no_grad():
         logits, outputs = model.eval()(data)
@@ -87,6 +94,20 @@ def test_attention_swap_preserves_shared_parameters_and_processes_every_node(
         mask = attention.call_args.kwargs["attention_mask"]
         assert mask.shape == (1, 128)
         assert mask[0, :67].all() and not mask[0, 67:].any()
+
+
+@pytest.mark.parametrize("points", (32, 64))
+def test_graphgps_uses_requested_isab_inducing_points(points: int) -> None:
+    """Check that every ISAB layer uses the requested number of inducing points.
+
+    Args:
+        points: Number of inducing points per attention layer.
+    """
+    model = _model("isab", 67, "--isab-num-inducing-points", str(points))
+    for layer in model.trunk.layers:
+        isab = layer.attention.self_attention
+        assert isinstance(isab, ISABAttention)
+        assert isab.inducing_points.shape == (points, 16)
 
 
 @pytest.mark.parametrize("method", ("quark", "lsh"))

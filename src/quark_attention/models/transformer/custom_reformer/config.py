@@ -277,6 +277,8 @@ class ConfigAttention:
         attn_chunk_size_feed_forward: Optional chunk size for the Q/K/V projection `ChunkFeedForward` modules inside
             QuARK attention. `0` disables chunking.
         config_bucket_attention: Optional bucketed-attention configuration only for LSH or QuARK layers.
+        performer_num_random_features: Number of positive random features per Performer head. Use `None`
+            to derive the count from the head size.
     """
 
     attn_head_size: int = 64
@@ -289,6 +291,7 @@ class ConfigAttention:
     attn_chunk_size_feed_forward: int = 0  # 0 to disable chunking in feed forward layers
 
     config_bucket_attention: Optional[ConfigBucketAttention] = None
+    performer_num_random_features: Optional[int] = None
 
     def __post_init__(self) -> None:
         """Validate shared attention settings."""
@@ -296,6 +299,8 @@ class ConfigAttention:
         _validate_positive_int("attn_chunk_length", self.attn_chunk_length)
         _validate_positive_int("num_attn_heads", self.num_attn_heads)
         _validate_positive_int("isab_num_inducing_points", self.isab_num_inducing_points)
+        if self.performer_num_random_features is not None:
+            _validate_positive_int("performer_num_random_features", self.performer_num_random_features)
 
         _validate_nonnegative_int("attn_chunk_size_feed_forward", self.attn_chunk_size_feed_forward)
 
