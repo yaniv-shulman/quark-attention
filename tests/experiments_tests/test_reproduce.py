@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from quark_attention.benchmarks.gnn.common.run_city_networks import protocol_settings
 from quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp import get_experiment_config
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -112,32 +113,41 @@ def test_city_launcher_defaults_to_the_graphgps_protocol(
     assert not output.exists()
 
 
-def test_city_comparison_requires_budget_and_uses_paper_seeds(tmp_path: Path) -> None:
-    """Only request the three-seed Paris matrix with an explicit training budget."""
+def test_city_comparison_uses_the_same_budget_and_warmup_for_all_methods(tmp_path: Path) -> None:
+    """Resolve all six final Paris commands to the same fixed-budget protocol."""
     command = [
         "bash",
         str(ROOT / "experiments/reproduce.sh"),
         "city-networks-paris",
         "--dry-run",
-        "--method",
-        "quark",
         "--phase",
         "comparison",
     ]
-    rejected = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
-    assert rejected.returncode == 2
     output = subprocess.run(
-        [*command, "--num-epochs", "10000", "--validate-every-epochs", "20"],
+        command,
         cwd=tmp_path,
         check=True,
         capture_output=True,
         text=True,
     )
-    args = shlex.split(output.stdout)
-    assert args[args.index("--seed") + 1] == "52"
-    assert args[args.index("--num-epochs") + 1] == "10000"
-    assert args[args.index("--num-experiments") + 1] == "3"
-    assert args[args.index("--validate-every-epochs") + 1] == "20"
+    rows = [shlex.split(line) for line in output.stdout.splitlines()]
+    assert len(rows) == 6
+    protocols = []
+    for row in rows:
+        config = get_experiment_config(row[5:])
+        assert config.backbone == "graphgps" and config.phase == "comparison"
+        assert config.seed == 52 and config.num_experiments == 3
+        assert config.num_epochs == 10_000 and config.warmup_steps_fraction == 0.01
+        assert config.patience is None and config.patience_epochs is None
+        assert config.validation_every_epochs == 100 and config.tensorboard_log_steps == 0
+        protocols.append(protocol_settings(config))
+
+    assert all(protocol == protocols[0] for protocol in protocols)
+
+    rejected = subprocess.run(
+        [*command, "--patience-epochs", "2500"], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert rejected.returncode == 2
 
 
 def test_city_diagnostic_launcher_sets_requested_logging_interval(tmp_path: Path) -> None:

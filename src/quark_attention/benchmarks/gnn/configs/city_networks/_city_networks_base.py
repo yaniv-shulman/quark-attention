@@ -24,6 +24,7 @@ learning_rate = 5e-4
 weight_decay = 1e-5
 grad_clip_norm: float | None = None
 warmup_steps_fraction = 0.0
+comparison_warmup_steps_fraction = 0.01
 use_bf16_amp = False
 disable_tqdm = False
 log_to_tensorboard_global = True

@@ -69,11 +69,11 @@ To run a controller ablation explicitly,
 pass `--quark-auto-uniformity` with the desired target and update interval. The shell launcher applies any
 `--quark-routing-loss-weight` override only to QuARK.
 
-AdamW runs in FP32 with constant learning rate 0.0005 and weight decay 0.00001. GraphGPS uses no warmup or
-gradient clipping. Each epoch processes one full graph and performs one optimizer update. The default budget
-is 10,000 updates without early stopping. Validation runs at step 1, every 100 updates, and at the final
-update. The released Paris YAML uses a 20,000-update budget, which can be selected with `--num-epochs 20000`.
-Use `--patience` to stop after a specified number of validation checks without a strict accuracy improvement.
+GraphGPS uses FP32 AdamW with a base learning rate of 0.0005, weight decay of 0.00001, and no gradient clipping.
+Each epoch processes one full graph and performs one optimizer update. Validation runs at step 1, every
+100 updates, and at the final update. Preliminary and diagnostic runs start at the base learning rate.
+Use `--patience` in these runs to stop after a specified number of validation checks without a strict
+accuracy improvement. To use the released Paris YAML's 20,000-update budget for a pilot, set `--num-epochs 20000`.
 GraphGPS on CUDA offloads tensors saved for backward to CPU by default, as in the pilots. GPU peak allocation
 omits that host memory. Use the same placement policy for all methods in a timing comparison.
 
@@ -83,13 +83,10 @@ Keep the full graph, split, GraphGPS architecture, optimizer, and training budge
 attention setting at a time on seed 0. Use validation accuracy and training time to decide whether to
 carry a setting into the three-seed comparison.
 
-| Method | Setting to vary | Planned check |
+| Method | Setting | Planned check |
 | --- | --- | --- |
 | LSH / Reformer | Hash rounds | Compare 1 and 2 at 4,096 buckets. Try 3 or 4 if 2 improves validation enough. |
-| Performer | FAVOR+ random feature count | Use 266 across seeds. |
 | ISAB | Number of learned inducing points | Compare 32 and 64 after profiling both settings. |
-| Linear Transformer | Deterministic ELU+1 feature map | Keep the existing operator and shared attention dimensions. |
-| Efficient Attention | Softmax normalization | Keep the existing operator and shared dimensions. |
 
 Keep the chunk neighborhood fixed and use the same number of hashes during training and evaluation.
 Profile full-Paris memory and runtime for two hashes before committing to the full training budget.
@@ -153,12 +150,13 @@ poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_network
   --tensorboard-log-steps 10 --validate-every-epochs 6 --disable-early-stopping
 ```
 
-For a three-seed comparison, specify a budget of at least 10,000 optimizer steps. The run directory includes
-the city, phase, and run-set name.
+The final GraphGPS comparison uses the same protocol for all six attention methods on seeds 52, 53, and 54.
+Each run uses exactly 10,000 optimizer steps with early stopping disabled. The learning rate rises linearly
+to 0.0005 over the first 100 steps and stays at 0.0005 for the rest of the run. The best validation
+checkpoint is used for test evaluation. The run directory includes the city, phase, and run-set name.
 
 ```bash
-RUN_SET_NAME=paris-comparison bash experiments/reproduce.sh city-networks-paris \
-  --phase comparison --num-epochs 10000
+RUN_SET_NAME=paris-comparison bash experiments/reproduce.sh city-networks-paris --phase comparison
 poetry run python experiments/summarize_results.py city-networks-paris \
   "$QUA_OUT_DIR/experiments/city-networks/paris/comparison/paris-comparison"
 ```

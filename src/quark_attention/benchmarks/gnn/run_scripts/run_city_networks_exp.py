@@ -147,8 +147,11 @@ def _set_protocol_defaults(
     if args.random_walk_pe or not args.use_gcn:
         parser.error("GraphGPS requires graph convolution and the released features without positional encodings.")
 
-    if args.warmup_steps_fraction not in (None, 0.0):
-        parser.error("The GraphGPS protocol uses a constant learning rate without warmup.")
+    config.warmup_steps_fraction = (
+        base.comparison_warmup_steps_fraction if args.phase == "comparison" else base.warmup_steps_fraction
+    )
+    if args.warmup_steps_fraction not in (None, config.warmup_steps_fraction):
+        parser.error(f"The GraphGPS {args.phase} protocol uses a warmup fraction of {config.warmup_steps_fraction:g}.")
 
 
 def _quark_overrides(config: CityExperimentConfig, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -386,11 +389,14 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
         config.num_epochs = 5
 
     if config.phase == "comparison":
-        if args.num_epochs is None:
-            parser.error("A comparison requires an explicitly chosen --num-epochs.")
+        if config.backbone == "graphgps":
+            if config.num_epochs != base.num_epochs:
+                parser.error(f"GraphGPS comparisons use exactly {base.num_epochs} optimizer steps.")
 
-        if config.backbone == "graphgps" and config.num_epochs < base.num_epochs:
-            parser.error(f"GraphGPS comparisons require at least {base.num_epochs} optimizer steps.")
+            if config.patience is not None or config.patience_epochs is not None:
+                parser.error("GraphGPS comparisons require early stopping to be disabled.")
+        elif args.num_epochs is None:
+            parser.error("A comparison requires an explicitly chosen --num-epochs.")
 
         if args.seed is None:
             config.seed = 52

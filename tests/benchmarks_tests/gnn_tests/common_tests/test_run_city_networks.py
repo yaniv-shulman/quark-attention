@@ -168,7 +168,7 @@ def test_controller_interval_and_checkpoint_state(tmp_path: Path) -> None:
     "args",
     (
         ["--city", "rome"],
-        ["--phase", "comparison"],
+        ["--phase", "comparison", "--backbone", "products"],
         ["--split-seed", "52"],
         ["--use-bf16-amp"],
         ["--validate-every-epochs", "0"],
@@ -185,6 +185,10 @@ def test_controller_interval_and_checkpoint_state(tmp_path: Path) -> None:
         ["--backbone", "graphgps", "--random-walk-pe"],
         ["--backbone", "graphgps", "--warmup-steps-fraction", "0.01"],
         ["--phase", "comparison", "--num-epochs", "9999"],
+        ["--phase", "comparison", "--num-epochs", "10001"],
+        ["--phase", "comparison", "--patience", "25"],
+        ["--phase", "comparison", "--patience-epochs", "2500"],
+        ["--phase", "comparison", "--warmup-steps-fraction", "0"],
         ["--quark-fixed-uniformity-weight", "1", "--quark-target-utilization", "0.1"],
         ["--quark-num-bits", "31"],
         ["--config", "city_networks_lsh", "--lsh-bucket-factors", "15", "16"],
@@ -364,6 +368,45 @@ def test_cpu_smoke_persists_selected_checkpoint(
     graph = synthetic_city_graph()
     for name, mask in zip(graph.split_names, graph.masks, strict=True):
         assert torch.equal(masks[name], mask)
+
+
+def test_graphgps_comparison_warms_up_then_keeps_learning_rate_constant(tmp_path: Path, mocker: MockerFixture) -> None:
+    """Verify learning-rate logging and full-budget execution when validation accuracy ties."""
+    config = runner.get_experiment_config(
+        [
+            "--phase",
+            "comparison",
+            "--config",
+            "city_networks_linear_transformer",
+            "--device",
+            "cpu",
+            "--validate-every-epochs",
+            "2",
+            "--disable-tqdm",
+        ]
+    )
+    config.num_epochs = 6
+    config.warmup_steps_fraction = 0.5
+    config.reformer_config.attn_layers = config.reformer_config.attn_layers[:1]
+    graph = synthetic_city_graph()
+    runner.set_context_length(config=config, nodes=len(graph.labels))
+    mocker.patch.object(training, "evaluate", return_value=training.NodeMetrics(1.03, 0.2))
+
+    result = training.run_city_networks_experiment(
+        graph=graph,
+        config=config,
+        experiment_dir=tmp_path,
+        device=torch.device("cpu"),
+        best_model_checkpoint_path=tmp_path / "best.pt",
+    )
+
+    events = EventAccumulator(str(tmp_path / "tensorboard_logs")).Reload()
+    rates = [point.value for point in events.Scalars("train/epoch/lr")]
+    assert rates == pytest.approx([config.learning_rate * scale for scale in (1 / 3, 2 / 3, 1, 1, 1, 1)])
+    assert result["optimizer_steps"] == 6 and result["best_epoch"] == 1
+    assert result["stopped_early"] is False
+    assert result["protocol"]["warmup_steps"] == 3
+    assert result["protocol"]["learning_rate_schedule"] == "linear_warmup_then_constant"
 
 
 def test_epoch_patience_stops_between_regular_validation_checks(tmp_path: Path, mocker: MockerFixture) -> None:

@@ -159,9 +159,14 @@ case "${suite}" in
         exit 2
       fi
     fi
-    if [[ "${city_phase}" == comparison && -z "${city_epochs}" ]]; then
-      printf 'City-Networks comparisons require an explicit --num-epochs.\n' >&2
-      exit 2
+    if [[ "${city_phase}" == comparison ]]; then
+      if [[ "${city_backbone}" == graphgps && -n "${city_patience_epochs}" ]]; then
+        printf 'GraphGPS comparisons require early stopping to be disabled.\n' >&2
+        exit 2
+      elif [[ "${city_backbone}" == products && -z "${city_epochs}" ]]; then
+        printf 'Products-style City-Networks comparisons require an explicit --num-epochs.\n' >&2
+        exit 2
+      fi
     fi
     epochs="${city_epochs}"
     if [[ (-n "${epochs}" && ! "${epochs}" =~ ^[1-9][0-9]*$) ||
