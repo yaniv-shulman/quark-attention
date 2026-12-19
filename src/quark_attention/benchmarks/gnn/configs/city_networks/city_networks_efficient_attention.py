@@ -1,4 +1,4 @@
-"""City-Networks efficient_attention configuration using the Products backbone settings."""
+"""City-Networks Efficient Attention configuration."""
 
 from pathlib import Path
 from typing import Any

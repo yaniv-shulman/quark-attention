@@ -1,4 +1,4 @@
-"""City-Networks isab configuration using the Products backbone settings."""
+"""City-Networks ISAB attention configuration."""
 
 from pathlib import Path
 from typing import Any

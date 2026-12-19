@@ -29,6 +29,7 @@ class ValidationSchedule:
         """
         interval = getattr(experiment_config, "validate_every_steps", None)
         step_interval = int(interval) if interval is not None else None
+
         if step_interval is not None and step_interval <= 0:
             step_interval = None
 
@@ -65,6 +66,7 @@ class ValidationSchedule:
             return True
 
         steps_since_validation = global_step - last_validation_step
+
         if steps_since_validation == 0:
             logger_qa.info("Skipping epoch-end validation because step %d was already validated.", last_validation_step)
             return False
@@ -77,6 +79,7 @@ class ValidationSchedule:
                 steps_since_validation,
                 self.min_steps_between_validations,
             )
+
             return False
 
         return True
@@ -84,7 +87,12 @@ class ValidationSchedule:
 
 @dataclass(frozen=True)
 class ValidationDecision:
-    """Actions requested by a completed validation check."""
+    """Actions requested by a completed validation check.
+
+    Attributes:
+        is_best: Whether to save a new validation-selected checkpoint.
+        should_stop: Whether the configured patience has been exhausted.
+    """
 
     is_best: bool
     should_stop: bool
@@ -96,9 +104,23 @@ class ValidationProgress:
 
     Accuracy selects every strict improvement and resets patience for scores
     within tolerance below the best. A tied accuracy can either reset or count
-    against patience. Normalized MAE selects decreases larger
-    than the tolerance and counts every other check after the initial epochs.
-    Epoch-based patience instead measures elapsed training since the best check.
+    against patience. Normalized MAE selects decreases larger than the tolerance
+    and counts all remaining checks after the initial epochs. Epoch-based
+    patience measures elapsed training since the best check.
+
+    Attributes:
+        metric: Validation metric to optimize.
+        patience: Optional limit on consecutive validation checks without sufficient improvement.
+        patience_delta: Absolute tolerance in units of the validation metric.
+        patience_min_epochs: Number of initial epochs excluded from the patience count.
+        patience_epochs: Optional elapsed-epoch limit, which takes precedence over check-based patience.
+        reset_patience_on_ties: Whether an accuracy tied with the best score resets check-based patience.
+        best_metric: Best validation score selected so far.
+        best_epoch: Epoch of the selected checkpoint, if any.
+        best_global_step: Optimizer step of the selected checkpoint, if any.
+        best_kind: Whether the selected validation ran at a step or at an epoch boundary.
+        last_global_step: Optimizer step of the latest validation check, if any.
+        checks_without_improvement: Consecutive validation checks that counted against patience.
     """
 
     metric: ValidationMetric
@@ -115,6 +137,7 @@ class ValidationProgress:
     checks_without_improvement: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
+        """Initialize the benchmark's comparison score before the first validation check."""
         self.best_metric = 0.0 if self.metric == "accuracy" else float("inf")
 
     def epoch_patience_due(self, *, epoch: int) -> bool:
@@ -128,6 +151,7 @@ class ValidationProgress:
         """
         if self.patience_epochs is None or self.best_epoch is None:
             return False
+
         start = max(self.best_epoch, self.patience_min_epochs)
         return epoch - start >= self.patience_epochs
 
@@ -151,6 +175,7 @@ class ValidationProgress:
             Whether to snapshot the model and whether to stop training.
         """
         self.last_global_step = global_step
+
         if self.metric == "accuracy":
             is_best = value > self.best_metric
             within_tolerance = self.best_metric - value <= self.patience_delta and (
@@ -174,6 +199,7 @@ class ValidationProgress:
             return ValidationDecision(is_best=is_best, should_stop=False)
 
         self.checks_without_improvement += 1
+
         return ValidationDecision(
             is_best=False,
             should_stop=self.patience is not None and self.checks_without_improvement >= self.patience,

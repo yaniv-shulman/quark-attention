@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp import get_experiment_config
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -80,8 +82,10 @@ def test_launcher_lists_the_paper_runs(
 
 
 @pytest.mark.parametrize("city", ("paris", "shanghai", "la", "london"))
-def test_city_launcher_defaults_to_a_small_pilot(city: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Print six full-graph preliminary commands without creating outputs."""
+def test_city_launcher_defaults_to_the_graphgps_protocol(
+    city: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolve all six default launcher commands to the same fixed-budget GraphGPS protocol."""
     output = tmp_path / "city results"
     monkeypatch.setenv("QUA_OUT_DIR", str(output))
     result = subprocess.run(
@@ -96,12 +100,12 @@ def test_city_launcher_defaults_to_a_small_pilot(city: str, tmp_path: Path, monk
     for row in rows:
         assert row[row.index("--city") + 1] == city
         assert row[row.index("--phase") + 1] == "preliminary"
-        assert row[row.index("--num-epochs") + 1] == "5"
-        assert row[row.index("--num-experiments") + 1] == "1"
-        assert row[row.index("--tensorboard-log-steps") + 1] == "0"
-        assert "--disable-tensorboard" not in row
-        assert row[row.index("--patience-epochs") + 1] == "50"
-        assert row[row.index("--patience-min-epochs") + 1] == "0"
+        config = get_experiment_config(row[5:])
+        assert config.backbone == "graphgps" and config.reformer_config.hidden_size == 128
+        assert config.num_epochs == 10_000 and config.num_experiments == 1 and config.seed == 0
+        assert config.validation_every_epochs == 100 and config.evaluate_test and config.offload_saved_tensors
+        assert config.tensorboard_log_steps == 0 and config.log_to_tensorboard_global
+        assert config.patience is None and config.patience_epochs is None
         assert Path(row[row.index("--experiments-dir") + 1]).parent == (
             output / "experiments" / "city-networks" / city / "preliminary"
         )
@@ -123,7 +127,7 @@ def test_city_comparison_requires_budget_and_uses_paper_seeds(tmp_path: Path) ->
     rejected = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
     assert rejected.returncode == 2
     output = subprocess.run(
-        [*command, "--num-epochs", "1000", "--validate-every-epochs", "20"],
+        [*command, "--num-epochs", "10000", "--validate-every-epochs", "20"],
         cwd=tmp_path,
         check=True,
         capture_output=True,
@@ -131,7 +135,7 @@ def test_city_comparison_requires_budget_and_uses_paper_seeds(tmp_path: Path) ->
     )
     args = shlex.split(output.stdout)
     assert args[args.index("--seed") + 1] == "52"
-    assert args[args.index("--num-epochs") + 1] == "1000"
+    assert args[args.index("--num-epochs") + 1] == "10000"
     assert args[args.index("--num-experiments") + 1] == "3"
     assert args[args.index("--validate-every-epochs") + 1] == "20"
 
@@ -161,7 +165,8 @@ def test_city_diagnostic_launcher_sets_requested_logging_interval(tmp_path: Path
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        (["--phase", "diagnostics"], "50"),
+        (["--phase", "diagnostics"], None),
+        (["--phase", "diagnostics", "--backbone", "products"], "50"),
         (["--phase", "preliminary", "--patience-epochs", "75"], "75"),
         (["--phase", "diagnostics", "--disable-early-stopping"], None),
         (["--phase", "profile"], None),
@@ -209,8 +214,16 @@ def test_city_model_options_are_city_only(tmp_path: Path, option: str) -> None:
     """Forward opt-in model options to City-Networks and reject them for published suites."""
     base = ["bash", str(ROOT / "experiments/reproduce.sh")]
     options = ["--dry-run", "--method", "quark", option]
+    rejected = subprocess.run(
+        [*base, "city-networks-paris", *options], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert rejected.returncode == 2
     city = subprocess.run(
-        [*base, "city-networks-paris", *options], cwd=tmp_path, capture_output=True, text=True, check=True
+        [*base, "city-networks-paris", *options, "--backbone", "products"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     assert option in shlex.split(city.stdout)
     products = subprocess.run([*base, "products", *options], cwd=tmp_path, capture_output=True, check=False)

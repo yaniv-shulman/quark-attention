@@ -25,7 +25,7 @@ METHODS = ("quark", "lsh", "performer", "linear_transformer", "efficient_attenti
 
 def _model(method: str, nodes: int, *args: str) -> NodeReformer:
     """Build the exact method config, including full-context padding."""
-    config = runner.get_experiment_config(["--config", f"city_networks_{method}", *args])
+    config = runner.get_experiment_config(["--backbone", "products", "--config", f"city_networks_{method}", *args])
     runner.set_context_length(config=config, nodes=nodes)
     return NodeReformer(
         config=config.reformer_config,
@@ -180,10 +180,11 @@ def test_controller_interval_and_checkpoint_state(tmp_path: Path) -> None:
         ["--quark-routing-loss-weight", "nan"],
         ["--quark-routing-loss-weight", "-1"],
         ["--backbone", "graphgps", "--config", "city_networks_dense"],
-        ["--offload-saved-tensors"],
-        ["--backbone", "graphgps", "--graphgps-width", "0"],
+        ["--backbone", "products", "--offload-saved-tensors"],
+        ["--graphgps-width", "32"],
         ["--backbone", "graphgps", "--random-walk-pe"],
-        ["--backbone", "graphgps", "--warmup-steps-fraction", "0"],
+        ["--backbone", "graphgps", "--warmup-steps-fraction", "0.01"],
+        ["--phase", "comparison", "--num-epochs", "9999"],
         ["--quark-fixed-uniformity-weight", "1", "--quark-target-utilization", "0.1"],
         ["--quark-num-bits", "31"],
         ["--config", "city_networks_lsh", "--lsh-bucket-factors", "15", "16"],
@@ -196,26 +197,43 @@ def test_runner_rejects_incompatible_settings(args: list[str]) -> None:
     assert error.value.code == 2
 
 
-def test_graphgps_defaults_match_released_paris_settings() -> None:
-    """Keep the released model and optimizer settings distinct from pilot overrides."""
-    config = runner.get_experiment_config(["--backbone", "graphgps"])
+def test_graphgps_defaults_match_the_fixed_weight_paris_pilot() -> None:
+    """Resolve the archived Paris architecture and routing settings with a fixed training budget."""
+    config = runner.get_experiment_config([])
     settings = training.protocol_settings(config)
+    assert config.backbone == "graphgps" and config.offload_saved_tensors
     assert config.method == "quark" and config.seed == 0 and config.patience is None
-    assert config.num_epochs == 20_000 and config.validation_every_epochs == 100
-    assert settings["hidden_size"] == 32 and settings["feed_forward_size"] == 64
+    assert config.num_epochs == 10_000 and config.validation_every_epochs == 100
+    assert settings["hidden_size"] == 128 and settings["feed_forward_size"] == 256
     assert settings["num_layers"] == 16 and settings["num_heads"] == 1
     assert settings["use_gcn"] and settings["use_batch_norm"] and settings["random_walk_pe_steps"] == 0
     assert settings["trunk_dropout"] == 0.2
     assert settings["learning_rate"] == 0.0005 and settings["weight_decay"] == 1e-5
     assert settings["learning_rate_schedule"] == "constant" and settings["grad_clip_norm"] is None
+    assert settings["warmup_steps_fraction"] == 0
+    attention = config.reformer_config.config_attention
+    assert attention is not None and attention.config_bucket_attention is not None
+    router = attention.config_bucket_attention.config_quark_attention
+    assert router is not None and router.num_bits == 10 and router.share_routing_encoder
+    assert not router.quark_auxiliary_detach_samples and not router.attention_bucket_auto_uniformity
+    assert router.quark_attention_backend == "sorted_chunk_plus_chunk_summary"
+    assert router.attention_bucket_uniformity_weight == 2.0
+    assert router.attention_bucket_routing_loss_weight == 0.00213333312
 
 
 @pytest.mark.parametrize(("method", "padded_nodes"), [("performer", 67), ("quark", 128), ("lsh", 128)])
 def test_graphgps_cli_persists_metrics_checkpoint_and_tensorboard(
     tmp_path: Path, method: str, padded_nodes: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exercise real CLI entry points on CPU and inspect their persisted results and TensorBoard events."""
-    arguments = [
+    """Run the GraphGPS CLI on CPU and check its metrics, checkpoint, and TensorBoard events.
+
+    Args:
+        tmp_path: Temporary directory for the experiment outputs.
+        method: Global attention operator under test.
+        padded_nodes: Expected attention context length after internal padding.
+        monkeypatch: Pytest fixture used to set the subprocess import path.
+    """
+    arguments: list[str] = [
         "--backbone",
         "graphgps",
         "--config",
@@ -234,8 +252,6 @@ def test_graphgps_cli_persists_metrics_checkpoint_and_tensorboard(
         "--unique-postfix",
         "smoke",
     ]
-    if method == "quark":
-        arguments.extend(["--quark-fixed-uniformity-weight", "2.0", "--quark-routing-loss-weight", "0.002"])
     if method == "lsh":
         arguments.extend(["--lsh-bucket-factors", "32", "32"])
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[4] / "src"))
@@ -245,6 +261,7 @@ def test_graphgps_cli_persists_metrics_checkpoint_and_tensorboard(
     result = json.loads((run / "run_result.json").read_text())
     config = json.loads((run / "effective_config.json").read_text())
     assert result["protocol"]["backbone"] == config["backbone"] == "graphgps"
+    assert config["graphgps_config"]["feed_forward_size"] == config["feed_forward_size"] == 256
     assert result["phase"] == "smoke" and result["optimizer_steps"] == 3
     assert result["context_nodes"] == 67 and result["padded_context_nodes"] == padded_nodes
     assert result["validation_passes"] == 2 and 0 <= result["test_acc"] <= 1
@@ -287,6 +304,8 @@ def test_cpu_smoke_persists_selected_checkpoint(
             sys.executable,
             "-m",
             runner.__name__,
+            "--backbone",
+            "products",
             "--phase",
             "smoke",
             "--num-epochs",
@@ -349,6 +368,8 @@ def test_epoch_patience_stops_between_regular_validation_checks(tmp_path: Path, 
     """Validate at the patience deadline, retaining the earlier best on a tie."""
     config = runner.get_experiment_config(
         [
+            "--backbone",
+            "products",
             "--phase",
             "smoke",
             "--num-epochs",
@@ -383,14 +404,14 @@ def test_epoch_patience_stops_between_regular_validation_checks(tmp_path: Path, 
 
 
 def test_quark_routing_loss_override_is_local_to_run() -> None:
-    """Raise the auxiliary coefficient while preserving the controller and default config."""
+    """Raise the auxiliary coefficient while preserving fixed uniformity and the default config."""
     override = runner.get_experiment_config(["--quark-routing-loss-weight", "0.05"])
     default = runner.get_experiment_config([])
-    for config, weight in ((override, 0.05), (default, 0.005)):
+    for config, weight in ((override, 0.05), (default, 0.00213333312)):
         attention = config.reformer_config.config_attention
         assert attention is not None and attention.config_bucket_attention is not None
         router = attention.config_bucket_attention.config_quark_attention
         assert router is not None
         assert router.attention_bucket_routing_loss_weight == weight
-        assert router.attention_bucket_uniformity_weight == 1.0
-        assert router.attention_bucket_target_utilization == 0.025
+        assert router.attention_bucket_uniformity_weight == 2.0
+        assert not router.attention_bucket_auto_uniformity

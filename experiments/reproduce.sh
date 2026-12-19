@@ -6,7 +6,7 @@ usage() {
     'Suites: malnet-tiny, openabc-d, products, malnet-ablations, malnet-router-sharing,' \
     '        malnet-diagnostics, products-diagnostics, city-networks-{paris,shanghai,la,london}' \
     'City options: --phase preliminary|profile|diagnostics|comparison, --num-epochs N, --validate-every-epochs N' \
-    'City model options: --random-walk-pe, --no-gcn' \
+    'City model options: --backbone graphgps|products (default: graphgps), --random-walk-pe, --no-gcn' \
     'City diagnostics option: --tensorboard-log-steps N' \
     'City QuARK option: --quark-routing-loss-weight W' \
     'City stopping options: --patience-epochs N or --disable-early-stopping' \
@@ -26,6 +26,7 @@ shift
 dry_run=false
 method=""
 city_phase=""
+city_backbone=""
 city_epochs=""
 city_validation=""
 city_log_steps=""
@@ -46,6 +47,10 @@ while (($# > 0)); do
       ;;
     --phase)
       city_phase="${2:?Supply a City-Networks phase.}"
+      shift 2
+      ;;
+    --backbone)
+      city_backbone="${2:?Supply a City-Networks backbone.}"
       shift 2
       ;;
     --num-epochs)
@@ -130,8 +135,17 @@ case "${suite}" in
     runner=run_city_networks_exp
     city="${suite#city-networks-}"
     city_phase="${city_phase:-preliminary}"
+    city_backbone="${city_backbone:-graphgps}"
     if [[ ! "${city_phase}" =~ ^(preliminary|profile|diagnostics|comparison)$ ]]; then
       printf 'Choose a City-Networks phase: preliminary, profile, diagnostics or comparison.\n' >&2
+      exit 2
+    fi
+    if [[ ! "${city_backbone}" =~ ^(graphgps|products)$ ]]; then
+      printf 'Choose the graphgps or products City-Networks backbone.\n' >&2
+      exit 2
+    fi
+    if [[ "${city_backbone}" == graphgps && ("${city_random_walk_pe}" == true || "${city_no_gcn}" == true) ]]; then
+      printf '%s\n' '--random-walk-pe and --no-gcn require --backbone products.' >&2
       exit 2
     fi
     if [[ -n "${city_log_steps}" && ("${city_phase}" != diagnostics || ! "${city_log_steps}" =~ ^[1-9][0-9]*$) ]]; then
@@ -149,9 +163,9 @@ case "${suite}" in
       printf 'City-Networks comparisons require an explicit --num-epochs.\n' >&2
       exit 2
     fi
-    epochs="${city_epochs:-5}"
-    city_validation="${city_validation:-1}"
-    if [[ ! "${epochs}" =~ ^[1-9][0-9]*$ || ! "${city_validation}" =~ ^[1-9][0-9]*$ ]]; then
+    epochs="${city_epochs}"
+    if [[ (-n "${epochs}" && ! "${epochs}" =~ ^[1-9][0-9]*$) ||
+      (-n "${city_validation}" && ! "${city_validation}" =~ ^[1-9][0-9]*$) ]]; then
       printf 'City-Networks epoch count and validation cadence must be positive integers.\n' >&2
       exit 2
     fi
@@ -160,7 +174,8 @@ case "${suite}" in
       printf '%s\n' '--patience-epochs requires a positive interval and early stopping enabled.' >&2
       exit 2
     fi
-    if [[ "${city_stop_disabled}" == false && "${city_phase}" =~ ^(preliminary|diagnostics)$ ]]; then
+    if [[ "${city_backbone}" == products && "${city_stop_disabled}" == false &&
+      "${city_phase}" =~ ^(preliminary|diagnostics)$ ]]; then
       city_patience_epochs="${city_patience_epochs:-50}"
     fi
     stopping=(--disable-early-stopping)
@@ -175,7 +190,7 @@ case "${suite}" in
 esac
 
 if [[ "${dataset}" != city_networks &&
-  (-n "${city_phase}${city_epochs}${city_validation}${city_log_steps}${city_patience_epochs}${city_quark_loss_weight}" ||
+  (-n "${city_backbone}${city_phase}${city_epochs}${city_validation}${city_log_steps}${city_patience_epochs}${city_quark_loss_weight}" ||
   "${city_stop_disabled}" == true || "${city_random_walk_pe}" == true || "${city_no_gcn}" == true) ]]; then
   usage >&2
   exit 2
@@ -199,10 +214,18 @@ fi
 run_variant() {
   local variant="$1" label="$2" seed="$3" repeats="$4"
   shift 4
+  local -a budget=()
+  if [[ -n "${seed}" ]]; then
+    budget+=(--seed "${seed}")
+  fi
+  budget+=(--num-experiments "${repeats}")
+  if [[ -n "${epochs}" ]]; then
+    budget+=(--num-epochs "${epochs}")
+  fi
   local -a command=(
     poetry run python -m "quark_attention.benchmarks.gnn.run_scripts.${runner}"
     --config "${dataset}.${dataset}_${variant}"
-    --seed "${seed}" --num-experiments "${repeats}" --num-epochs "${epochs}"
+    "${budget[@]}"
     "${stopping[@]}" --disable-tqdm
     --experiments-dir "${experiments_dir}" --unique-postfix "${label}"
     "$@"
@@ -268,16 +291,27 @@ case "${suite}" in
     ;;
   city-networks-paris | city-networks-shanghai | city-networks-la | city-networks-london)
     repeats=1
+    city_seed=""
     if [[ "${city_phase}" == comparison ]]; then
       repeats=3
+      city_seed=52
     fi
     logging=(--disable-tensorboard)
-    if [[ "${city_phase}" == preliminary ]]; then
+    if [[ "${city_phase}" == preliminary || ("${city_phase}" == comparison && "${city_backbone}" == graphgps) ]]; then
       logging=(--tensorboard-log-steps 0)
     elif [[ "${city_phase}" == diagnostics ]]; then
-      logging=(--tensorboard-log-steps "${city_log_steps:-10}")
+      logging=()
+      if [[ -n "${city_log_steps}" || "${city_backbone}" == products ]]; then
+        logging=(--tensorboard-log-steps "${city_log_steps:-10}")
+      fi
     fi
     model_options=()
+    if [[ -n "${city_validation}" ]]; then
+      model_options+=(--validate-every-epochs "${city_validation}")
+    fi
+    if [[ "${city_backbone}" == graphgps && "${city_phase}" =~ ^(preliminary|diagnostics)$ ]]; then
+      model_options+=(--evaluate-test)
+    fi
     if [[ "${city_random_walk_pe}" == true ]]; then
       model_options+=(--random-walk-pe)
     fi
@@ -290,8 +324,8 @@ case "${suite}" in
       if [[ "${variant}" == quark && -n "${city_quark_loss_weight}" ]]; then
         method_options=(--quark-routing-loss-weight "${city_quark_loss_weight}")
       fi
-      if ! run_variant "${variant}" "${variant}" 52 "${repeats}" \
-        --city "${city}" --phase "${city_phase}" --validate-every-epochs "${city_validation}" \
+      if ! run_variant "${variant}" "${variant}" "${city_seed}" "${repeats}" \
+        --city "${city}" --phase "${city_phase}" --backbone "${city_backbone}" \
         "${logging[@]}" "${model_options[@]}" "${method_options[@]}"; then
         failed=1
       fi

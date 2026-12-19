@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -74,7 +75,23 @@ def load_results(run_set: Path, label: str) -> list[dict[str, Any]]:
     return [json.loads(path.read_text()) for path in sorted(groups[0].glob("run_*/run_result.json"))]
 
 
-def _city_protocol_signature(run: dict[str, Any], *, city: str, label: str) -> tuple[Any, ...]:
+def _city_protocol_signature(run: Mapping[str, object], *, city: str, label: str) -> tuple[object, ...]:
+    """Validate a City-Networks result and extract its shared comparison settings.
+
+    Args:
+        run: One seed's result loaded from a run-result JSON file.
+        city: Expected City-Networks graph name.
+        label: Expected attention method for this run group.
+
+    Returns:
+        Split checksum, full context length, comparable padding value, shared protocol,
+        device type, and GPU name. GraphGPS uses None for comparable padding after
+        validating the method's recorded padded context length.
+
+    Raises:
+        ValueError: If the run is not a comparable full-graph result, lacks provenance,
+            or has inconsistent GraphGPS padding.
+    """
     if (
         run.get("dataset") != "city-networks"
         or run.get("city") != city
@@ -86,21 +103,28 @@ def _city_protocol_signature(run: dict[str, Any], *, city: str, label: str) -> t
         or run.get("instrumented") is not False
     ):
         raise ValueError(f"{label} must contain ordinary full-graph comparison runs for {city}.")
+
     split = run.get("split_sha256")
     nodes = run.get("context_nodes")
     padded = run.get("padded_context_nodes")
     protocol = run.get("protocol")
+
     if split is None or not isinstance(protocol, dict):
         raise ValueError(f"{label} lacks City-Networks split or protocol provenance.")
+
     if protocol.get("backbone") == "graphgps":
         chunk = protocol.get("chunk_length")
+
         if not isinstance(nodes, int) or nodes < 1 or not isinstance(chunk, int) or chunk < 1:
             raise ValueError(f"{label} lacks GraphGPS context or chunk length.")
+
         expected = nodes + (-nodes % chunk) if label in ("quark", "lsh") else nodes
+
         if padded != expected:
             raise ValueError(f"{label} has inconsistent GraphGPS padding for its full-graph context.")
         # GraphGPS gives every method the same nodes. Only chunked operators have internal padding.
         padded = None
+
     return split, nodes, padded, protocol, run.get("device"), run.get("gpu")
 
 
@@ -110,21 +134,22 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
 
     Args:
         run_set: Directory containing the launcher outputs.
-        suite: Name of the paper comparison or MalNetTiny ablation suite.
+        suite: Name of the benchmark comparison or ablation suite.
         labels: Methods or ablations to summarize.
 
     Returns:
         A summary indexed by method or ablation label.
 
     Raises:
-        ValueError: If the results do not contain the three paper seeds.
+        ValueError: If a run group is ambiguous, the three paper seeds are missing, or
+            City-Networks results use different splits, devices, or experimental settings.
     """
     regression = suite == "openabc-d"
     task_metrics = REGRESSION if regression else ACCURACY
     train_metric = "train_seconds_per_100_steps" if regression else "train_epoch_time_avg_seconds"
     summary: dict[str, dict[str, object]] = {}
     city = CITY_SUITES.get(suite)
-    city_protocol: tuple[Any, ...] | None = None
+    city_protocol: tuple[object, ...] | None = None
 
     for label in labels:
         runs = load_results(run_set=run_set, label=label)
@@ -142,8 +167,10 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
         if city is not None:
             for run in runs:
                 shared = _city_protocol_signature(run, city=city, label=label)
+
                 if city_protocol is None:
                     city_protocol = shared
+
                 if shared != city_protocol:
                     raise ValueError("City-Networks results disagree on the split, context, device or shared protocol.")
 
@@ -170,10 +197,12 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
         row["peak_allocated_gib"] = max(run["gpu_memory_peak_allocated_max_mib"] for run in runs) / 1024
         row["model_parameters"] = int(runs[0]["model_parameters"])
         row["seeds"] = {str(int(run["seed"])): {metric: run[metric] for metric in task_metrics} for run in runs}
+
         if city is not None:
             row["split_sha256"] = runs[0]["split_sha256"]
             row["context_nodes"] = runs[0]["context_nodes"]
             row["padded_context_nodes"] = runs[0]["padded_context_nodes"]
+
         summary[label] = row
 
     return summary
@@ -188,10 +217,13 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     labels: tuple[str, ...] = SUITE_METHODS[args.suite]
+
     if args.method is not None:
         if args.method not in labels:
             parser.error(f"{args.method} does not belong to {args.suite}.")
+
         labels = (args.method,)
+
     summary = summarize(run_set=args.run_set, suite=args.suite, labels=labels)
     output = args.output or get_out_dir() / "analysis" / f"{args.run_set.name}-summary.json"
     output.parent.mkdir(parents=True, exist_ok=True)

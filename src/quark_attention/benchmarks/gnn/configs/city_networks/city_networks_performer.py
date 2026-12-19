@@ -1,4 +1,4 @@
-"""City-Networks performer configuration using the Products backbone settings."""
+"""City-Networks Performer attention configuration."""
 
 from pathlib import Path
 from typing import Any

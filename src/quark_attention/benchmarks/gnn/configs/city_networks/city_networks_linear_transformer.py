@@ -1,4 +1,4 @@
-"""City-Networks linear_transformer configuration using the Products backbone settings."""
+"""City-Networks Linear Transformer attention configuration."""
 
 from pathlib import Path
 from typing import Any

@@ -1,4 +1,4 @@
-"""City-Networks lsh configuration using the Products backbone settings."""
+"""City-Networks LSH attention configuration."""
 
 from pathlib import Path
 from typing import Any

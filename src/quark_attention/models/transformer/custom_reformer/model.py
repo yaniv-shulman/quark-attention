@@ -30,6 +30,7 @@ Implementation notes:
 
 import math
 import warnings
+from collections.abc import Iterable
 from contextlib import contextmanager
 from typing import (
     Any,
@@ -515,12 +516,13 @@ class ReformerSelfOutput(nn.Module):
     applies hidden dropout.
     """
 
-    def __init__(self, config: ConfigCustomReformerEncoder) -> None:
+    def __init__(self, config: ConfigCustomReformerEncoder, *, projection: nn.Linear | None = None) -> None:
         """
         Initialize the attention output projection.
 
         Args:
             config: Encoder configuration containing hidden and attention dimensions.
+            projection: Optional output projection supplied by the surrounding model.
         """
         super().__init__()
         attention_config: ConfigAttention = _require_attention_config(config)
@@ -528,7 +530,10 @@ class ReformerSelfOutput(nn.Module):
         all_head_size: int = attention_config.num_attn_heads * attention_config.attn_head_size
 
         self.dropout: float = config.hidden_dropout_prob
-        self.dense: nn.Linear = nn.Linear(all_head_size, config.hidden_size, bias=False)
+
+        self.dense: nn.Linear = (
+            nn.Linear(all_head_size, config.hidden_size, bias=False) if projection is None else projection
+        )
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """
@@ -547,11 +552,11 @@ class ReformerSelfOutput(nn.Module):
         return hidden_states
 
 
-class ReformerAttention(nn.Module):
+class TransformerAttention(nn.Module):
     """
-    Attention wrapper used inside a reversible Reformer layer.
+    Shared wrapper for the benchmark attention operators and output projection.
 
-    The wrapper normalizes hidden states, dispatches to the configured attention
+    The wrapper optionally normalizes hidden states, dispatches to the configured attention
     implementation, and applies the output projection.
     """
 
@@ -560,6 +565,9 @@ class ReformerAttention(nn.Module):
         config: ConfigCustomReformerEncoder,
         layer_id: int,
         quark_encoder: Optional[nn.Module],
+        *,
+        normalize_input: bool = True,
+        output_projection: nn.Linear | None = None,
     ) -> None:
         """
         Initialize the configured attention implementation.
@@ -568,6 +576,8 @@ class ReformerAttention(nn.Module):
             config: Encoder configuration.
             layer_id: Index of this attention layer in `config.attn_layers`.
             quark_encoder: Routing encoder used by this QuARK attention layer.
+            normalize_input: Apply input layer normalization before the attention operator.
+            output_projection: Optional output projection initialized by the surrounding model.
 
         Raises:
             ValueError: If QuARK attention is configured without a routing encoder.
@@ -584,7 +594,11 @@ class ReformerAttention(nn.Module):
 
         self.attn_type: str = configured_attn_type.lower()
 
-        self.layer_norm: nn.Module = nn.LayerNorm(normalized_shape=config.hidden_size, eps=config.layer_norm_eps)
+        self.layer_norm: nn.Module = (
+            nn.LayerNorm(normalized_shape=config.hidden_size, eps=config.layer_norm_eps)
+            if normalize_input
+            else nn.Identity()
+        )
 
         self.self_attention: nn.Module
 
@@ -641,7 +655,7 @@ class ReformerAttention(nn.Module):
                 f"{self.attn_layers}."
             )
 
-        self.output: ReformerSelfOutput = ReformerSelfOutput(config=config)
+        self.output: ReformerSelfOutput = ReformerSelfOutput(config=config, projection=output_projection)
 
     def forward(
         self,
@@ -757,6 +771,10 @@ class ReformerAttention(nn.Module):
             return _bucket_cache_dtype(max_value=max_bucket_id)
 
         return torch.int32
+
+
+class ReformerAttention(TransformerAttention):
+    """Attention wrapper used by the reversible Reformer layers."""
 
 
 def _capture_quark_auxiliary_metadata(
@@ -1769,21 +1787,9 @@ class _ReversibleFunction(Function):
         return (grad_hidden_states, *((None,) * (len(ctx.needs_input_grad) - 1)))
 
 
-class CustomReformerEncoder(nn.Module):
-    """
-    Reversible encoder composed of custom Reformer attention layers.
+class QuarkRouting(nn.Module):
+    """Own the QuARK routing encoders, auxiliary objective, and uniformity controller."""
 
-    The encoder supports LSH, Performer, deterministic Linear Transformer, ISAB inducing-point, softmax Efficient
-    Attention, and QuARK attention layers. QuARK layers use shared or independent routing encoders for the
-    alignment-uniformity routing objective after the reversible forward pass.
-
-    Note:
-        The encoder always uses the reversible custom autograd path. Training-mode gradients and eval-mode no-grad
-        inference are supported. Eval-mode gradients are not supported because reversible backward requires
-        training-mode layer replay.
-    """
-
-    config_class: Type[ConfigCustomReformerEncoder] = ConfigCustomReformerEncoder
     quark_uniformity_current_log_weight: torch.Tensor
     quark_uniformity_current_weight: torch.Tensor
     quark_uniformity_utilization_ema: torch.Tensor
@@ -1969,6 +1975,7 @@ class CustomReformerEncoder(nn.Module):
         )
 
         layer_encoders = nn.ModuleDict()
+
         if quark_config is None:
             return QuarkAuxiliaryModules(
                 settings=None,
@@ -1981,6 +1988,7 @@ class CustomReformerEncoder(nn.Module):
             attention_config=attention_config,
             quark_config=quark_config,
         )
+
         if not quark_config.share_routing_encoder:
             quark_layer_ids = [
                 str(layer_id)
@@ -1996,9 +2004,11 @@ class CustomReformerEncoder(nn.Module):
                     with torch.random.fork_rng(devices=cuda_devices):
                         seed = int(torch.empty((), dtype=torch.int64, device="cpu").random_().item())
                         torch.default_generator.manual_seed(seed)
+
                         for device_idx in cuda_devices:
                             with torch.cuda.device(device_idx):
                                 torch.cuda.manual_seed(seed)
+
                         for layer_key in quark_layer_ids[1:]:
                             layer_encoders[layer_key] = cls._build_quark_encoder(
                                 config=config,
@@ -2015,61 +2025,14 @@ class CustomReformerEncoder(nn.Module):
             layer_encoders=layer_encoders,
         )
 
-    def _build_reformer_layers(
-        self,
-        config: ConfigCustomReformerEncoder,
-    ) -> nn.ModuleList:
-        """
-        Build reversible encoder layers with non-owning QuARK router references.
-
-        Args:
-            config: Encoder configuration.
-
-        Returns:
-            Reformer layer list registered on this encoder.
-        """
-        return nn.ModuleList(
-            [
-                ReformerLayer(
-                    config=config,
-                    layer_id=layer_id,
-                    quark_encoder=(
-                        self.quark_layer_encoders[str(layer_id)]
-                        if str(layer_id) in self.quark_layer_encoders
-                        else self.quark_encoder
-                    ),
-                )
-                for layer_id in range(config.num_hidden_layers)
-            ]
-        )
-
-    @staticmethod
-    def _count_quark_layers(layers: nn.ModuleList) -> int:
-        """
-        Count QuARK attention layers in a built encoder stack.
-
-        Args:
-            layers: Encoder layers to inspect.
-
-        Returns:
-            Number of layers whose self-attention module is QuARK attention.
-        """
-        return sum(
-            1
-            for layer in layers
-            if hasattr(layer.attention, "self_attention") and isinstance(layer.attention.self_attention, QuarkAttention)
-        )
-
     def __init__(self, config: ConfigCustomReformerEncoder) -> None:
-        """
-        Initialize the custom Reformer encoder.
+        """Initialize shared or per-layer routers and their controller state.
 
         Args:
-            config: Encoder configuration defining layer count, attention types, and model dimensions.
+            config: Attention types and dimensions for the surrounding model.
         """
         super().__init__()
         self.config: ConfigCustomReformerEncoder = config
-        self.dropout: float = config.hidden_dropout_prob
         attention_config: ConfigAttention = _require_attention_config(config)
 
         quark_modules: QuarkAuxiliaryModules = self._build_quark_auxiliary_modules(
@@ -2080,16 +2043,29 @@ class CustomReformerEncoder(nn.Module):
         self.quark_auxiliary_settings = quark_modules.settings
         self.quark_encoder = quark_modules.shared_encoder
         self.quark_layer_encoders = quark_modules.layer_encoders
-        self.layers: nn.ModuleList = self._build_reformer_layers(config)
-
-        self.layer_norm: nn.Module = nn.LayerNorm(normalized_shape=2 * config.hidden_size, eps=config.layer_norm_eps)
 
         self.quark_layers_loss_count_normalizer = max(
             1,
-            self._count_quark_layers(self.layers),
+            sum(layer_type is not None and layer_type.lower() == "quark" for layer_type in config.attn_layers),
         )
 
         self._register_quark_uniformity_controller_buffers()
+
+    def routing_encoder_for_layer(self, layer_id: int) -> nn.Module | None:
+        """Get the router owned by this stack for the requested attention layer.
+
+        Args:
+            layer_id: Zero-based attention layer index.
+
+        Returns:
+            The per-layer router or the shared router. None means no router is configured.
+        """
+        layer_key = str(layer_id)
+
+        if layer_key in self.quark_layer_encoders:
+            return self.quark_layer_encoders[layer_key]
+
+        return self.quark_encoder
 
     def _register_quark_uniformity_controller_buffers(self) -> None:
         """
@@ -2213,83 +2189,6 @@ class CustomReformerEncoder(nn.Module):
             return settings
 
         return settings._replace(uniformity_weight=self._quark_uniformity_current_weight_float)
-
-    def _normalize_head_mask(
-        self, head_mask: Optional[Sequence[Optional[torch.Tensor]] | torch.Tensor]
-    ) -> List[Optional[torch.Tensor]]:
-        """
-        Convert an optional head-mask input into one entry per encoder layer.
-
-        Args:
-            head_mask: Optional sequence or tensor of per-layer head masks.
-
-        Returns:
-            A list with one optional mask per encoder layer. Tensor masks in the common `[layers, 1, heads, 1, 1]`
-            format are normalized to `[1, heads, 1, 1, 1]` per layer so chunked attention masks the head dimension.
-
-        Raises:
-            ValueError: If a provided mask does not match the number of layers.
-        """
-        if head_mask is None:
-            return [None] * len(self.layers)
-
-        normalized_head_mask: List[Optional[torch.Tensor]]
-
-        if isinstance(head_mask, torch.Tensor):
-            normalized_head_mask = []
-            layer_head_mask: torch.Tensor
-
-            for layer_head_mask in head_mask:
-                if layer_head_mask.ndim == 4:
-                    layer_head_mask = layer_head_mask.unsqueeze(2)
-
-                normalized_head_mask.append(layer_head_mask)
-        else:
-            normalized_head_mask = list(head_mask)
-
-        if len(normalized_head_mask) != len(self.layers):
-            raise ValueError(f"head_mask must contain {len(self.layers)} entries, but got {len(normalized_head_mask)}.")
-
-        return normalized_head_mask
-
-    def _clear_quark_auxiliary_samples(self) -> None:
-        """
-        Clear cached auxiliary query-key samples from all QuARK layers.
-        """
-        layer_module: nn.Module
-
-        for layer_module in self.layers:
-            layer: ReformerLayer = cast(ReformerLayer, layer_module)
-            self_attention = layer.attention.self_attention
-
-            if isinstance(self_attention, QuarkAttention):
-                self_attention.sampled_queries = None
-                self_attention.sampled_keys = None
-                self_attention.sampled_routing_inputs = None
-                self_attention.sampled_batch_ids = None
-                self_attention.sampled_token_ids = None
-                self_attention.sampled_valid_mask = None
-                self_attention.sampled_num_batch_rows = None
-                self_attention.sampled_full_bucket_ids = None
-                self_attention.sampled_forward_bucket_ids = None
-                self_attention.sampled_forward_valid_bucket_counts = None
-                self_attention.sampled_token_id_sequence_length = None
-
-    def _requires_differentiable_quark_auxiliary_samples(self) -> bool:
-        """
-        Returns:
-            Whether any QuARK layer requests attached auxiliary samples.
-        """
-        layer_module: nn.Module
-
-        for layer_module in self.layers:
-            layer: ReformerLayer = cast(ReformerLayer, layer_module)
-            self_attention: nn.Module = layer.attention.self_attention
-
-            if isinstance(self_attention, QuarkAttention) and not self_attention.auxiliary_detach_samples:
-                return True
-
-        return False
 
     @staticmethod
     def _gather_sampled_forward_bucket_ids(
@@ -3197,15 +3096,17 @@ class CustomReformerEncoder(nn.Module):
 
         total_quark_objective_losses["loss_attention_bucket_routing"] = zero / self.quark_layers_loss_count_normalizer
 
-    def _compute_quark_auxiliary_losses(
+    def routing_objective_losses(
         self,
+        *,
+        attention_modules: Iterable[TransformerAttention],
         auxiliary_rng_states: Optional[List[Optional[ReversibleRngState]]] = None,
     ) -> Dict[str, torch.Tensor]:
         """
         Compute the finalized QuARK routing objective losses.
 
         QuARK attention samples aligned query/key pairs and the corresponding per-token routing inputs during the
-        reversible forward pass or during reversible auxiliary-gradient recomputation. This helper runs the sampled
+        model's forward pass. This helper runs the sampled
         routing inputs through each layer's code encoder and trains relaxed same-bucket probabilities against dense
         attention targets from sampled query/key dot products. The
         routing input may be the sampled query projection or another configured one-address-per-token representation,
@@ -3217,6 +3118,7 @@ class CustomReformerEncoder(nn.Module):
         stochastic encoder modules under the matching dropout state.
 
         Args:
+            attention_modules: Attention modules in model layer order, including non-QuARK layers.
             auxiliary_rng_states: Optional mutable per-layer collector. When provided, this helper appends the RNG state
                 captured immediately before each layer's auxiliary encoder loss computation so reversible
                 backward can replay stochastic auxiliary encoder modules consistently.
@@ -3235,18 +3137,13 @@ class CustomReformerEncoder(nn.Module):
         utilization_count: Optional[torch.Tensor] = None
         should_update_controller: bool = self._should_update_quark_uniformity_controller()
 
-        layer_module: nn.Module
-        layer_idx: int
-
-        for layer_idx, layer_module in enumerate(self.layers):
+        for layer_idx, attention in enumerate(attention_modules):
             auxiliary_rng_state_idx: Optional[int] = self._append_quark_auxiliary_rng_placeholder(auxiliary_rng_states)
 
-            layer: ReformerLayer = cast(ReformerLayer, layer_module)
-
-            if not isinstance(layer.attention.self_attention, QuarkAttention):
+            if not isinstance(attention.self_attention, QuarkAttention):
                 continue
 
-            quark_attention: QuarkAttention = layer.attention.self_attention
+            quark_attention: QuarkAttention = attention.self_attention
 
             sample_cache: QuarkAuxiliaryLayerSampleCache = self._pop_quark_auxiliary_layer_sample_cache(
                 layer_idx=layer_idx,
@@ -3392,6 +3289,131 @@ class CustomReformerEncoder(nn.Module):
         )
 
         return total_quark_objective_losses
+
+
+class CustomReformerEncoder(QuarkRouting):
+    """Encode inputs using reversible attention and feed-forward layers.
+
+    The encoder shares the QuARK routers with other Transformer backbones.
+    Its reversible backward supports training-mode gradients, and evaluation
+    supports ordinary no-grad inference.
+    """
+
+    config_class: Type[ConfigCustomReformerEncoder] = ConfigCustomReformerEncoder
+
+    def __init__(self, config: ConfigCustomReformerEncoder) -> None:
+        """Initialize the reversible encoder and its final normalization.
+
+        Args:
+            config: Encoder configuration defining layer count, attention types, and model dimensions.
+        """
+        super().__init__(config=config)
+        self.dropout: float = config.hidden_dropout_prob
+
+        self.layers: nn.ModuleList = nn.ModuleList(
+            ReformerLayer(
+                config=config,
+                layer_id=layer_id,
+                quark_encoder=self.routing_encoder_for_layer(layer_id),
+            )
+            for layer_id in range(config.num_hidden_layers)
+        )
+
+        self.layer_norm: nn.LayerNorm = nn.LayerNorm(normalized_shape=2 * config.hidden_size, eps=config.layer_norm_eps)
+
+    def _compute_quark_auxiliary_losses(
+        self,
+        auxiliary_rng_states: Optional[List[Optional[ReversibleRngState]]] = None,
+    ) -> Dict[str, torch.Tensor]:
+        """Compute the shared routing objective from this encoder's attention samples.
+
+        Args:
+            auxiliary_rng_states: Optional collector for stochastic states needed by reversible backward.
+
+        Returns:
+            Aggregated QuARK objective losses for the encoder.
+        """
+        return self.routing_objective_losses(
+            attention_modules=(cast(ReformerLayer, layer).attention for layer in self.layers),
+            auxiliary_rng_states=auxiliary_rng_states,
+        )
+
+    def _normalize_head_mask(
+        self, head_mask: Optional[Sequence[Optional[torch.Tensor]] | torch.Tensor]
+    ) -> List[Optional[torch.Tensor]]:
+        """
+        Convert an optional head-mask input into one entry per encoder layer.
+
+        Args:
+            head_mask: Optional sequence or tensor of per-layer head masks.
+
+        Returns:
+            A list with one optional mask per encoder layer. Tensor masks in the common `[layers, 1, heads, 1, 1]`
+            format are normalized to `[1, heads, 1, 1, 1]` per layer so chunked attention masks the head dimension.
+
+        Raises:
+            ValueError: If a provided mask does not match the number of layers.
+        """
+        if head_mask is None:
+            return [None] * len(self.layers)
+
+        normalized_head_mask: List[Optional[torch.Tensor]]
+
+        if isinstance(head_mask, torch.Tensor):
+            normalized_head_mask = []
+            layer_head_mask: torch.Tensor
+
+            for layer_head_mask in head_mask:
+                if layer_head_mask.ndim == 4:
+                    layer_head_mask = layer_head_mask.unsqueeze(2)
+
+                normalized_head_mask.append(layer_head_mask)
+        else:
+            normalized_head_mask = list(head_mask)
+
+        if len(normalized_head_mask) != len(self.layers):
+            raise ValueError(f"head_mask must contain {len(self.layers)} entries, but got {len(normalized_head_mask)}.")
+
+        return normalized_head_mask
+
+    def _clear_quark_auxiliary_samples(self) -> None:
+        """
+        Clear cached auxiliary query-key samples from all QuARK layers.
+        """
+        layer_module: nn.Module
+
+        for layer_module in self.layers:
+            layer: ReformerLayer = cast(ReformerLayer, layer_module)
+            self_attention = layer.attention.self_attention
+
+            if isinstance(self_attention, QuarkAttention):
+                self_attention.sampled_queries = None
+                self_attention.sampled_keys = None
+                self_attention.sampled_routing_inputs = None
+                self_attention.sampled_batch_ids = None
+                self_attention.sampled_token_ids = None
+                self_attention.sampled_valid_mask = None
+                self_attention.sampled_num_batch_rows = None
+                self_attention.sampled_full_bucket_ids = None
+                self_attention.sampled_forward_bucket_ids = None
+                self_attention.sampled_forward_valid_bucket_counts = None
+                self_attention.sampled_token_id_sequence_length = None
+
+    def _requires_differentiable_quark_auxiliary_samples(self) -> bool:
+        """
+        Returns:
+            Whether any QuARK layer requests attached auxiliary samples.
+        """
+        layer_module: nn.Module
+
+        for layer_module in self.layers:
+            layer: ReformerLayer = cast(ReformerLayer, layer_module)
+            self_attention: nn.Module = layer.attention.self_attention
+
+            if isinstance(self_attention, QuarkAttention) and not self_attention.auxiliary_detach_samples:
+                return True
+
+        return False
 
     def _finalize_hidden_states(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """

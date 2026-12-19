@@ -1,4 +1,4 @@
-"""City-Networks quark configuration using the Products backbone settings."""
+"""City-Networks QuARK attention configuration."""
 
 from pathlib import Path
 from typing import Any

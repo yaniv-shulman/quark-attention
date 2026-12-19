@@ -35,44 +35,47 @@ not provide a separate license notice for the derived tensors.
 
 ## Controlled full-graph protocol
 
-Each update or validation pass sees the complete graph in release node order. All methods share the Products-style
-projection, single GCN, GELU, two reversible Transformer layers and node readout. City-Networks bypasses BatchNorm
-after the GCN so that stage uses the same operations in training and evaluation. Transformer LayerNorm is retained.
-The trunk uses hidden size 128, eight heads of width 64, feed-forward width 512 and zero dropout.
-Compare runs with the same depth and normalization, since earlier pilots used eight layers and BatchNorm.
-The node head emits ten logits for every node. The same 64-token padding convention applies to every method.
-For Paris the unpadded and padded lengths are 114,127 and 114,176.
+Each update or validation pass sees the complete graph in release node order. The default GraphGPS backbone
+follows the released City-Networks Paris architecture, with 16 layers, one head, branch dropout 0.2, and the
+37 released augmented features. This comparison uses width 128 and feed-forward width 256, as in our Paris
+pilots. Each layer adds the outputs of parallel GCN and global-attention branches, each with a residual
+connection and batch normalization.
+A residual two-layer ReLU feed-forward block and batch normalization follow. The six methods share the local
+GCN, feed-forward, normalization, readout, and attention output-projection initialization.
+[GraphGPS paper](https://arxiv.org/abs/2205.12454), [City-Networks benchmark](https://github.com/LeonResearch/City-Networks)
+
+The node head emits ten logits for each node. QuARK and LSH pad internally to 64-token chunks. For Paris the
+full graph has 114,127 nodes, and those methods use 114,176 token slots including padding.
 
 Only training labels enter cross-entropy. QuARK's routing teacher uses unlabeled context from the full graph.
-Validation selects the best accuracy checkpoint, and comparison runs evaluate the test split once after restoring
-it. Profiling, preliminary and diagnostic runs calculate training and validation metrics.
+Validation selects the best accuracy checkpoint. The City-Networks launcher evaluates the test split once
+after restoring that checkpoint for ordinary GraphGPS runs. With the Python runner, pass `--evaluate-test`
+for preliminary or diagnostic runs. Profiling uses training and validation metrics.
 
 | Method | Initial settings |
 | --- | --- |
 | QuARK | Shared routing, global chunk summaries, 10 bits, 64-token chunks with one neighbor each side |
 | LSH / Reformer | One hash round, factorized 64 by 64 buckets, same chunk geometry |
-| Performer | 266 positive random features per head |
+| Performer | 621 positive random features for the width-128 head |
 | Linear Transformer | Deterministic ELU+1 features |
 | Efficient Attention | Softmax-normalized factorized attention |
 | ISAB | 32 inducing points |
 
-QuARK inherits the Products routing loss weight 0.005, auxiliary sample target 1,024, collision temperature 0.25,
-router dropout 0.1, gate 0.1, initial uniformity weight 1.0 and target utilization 0.025. The initial controller
-interval is **10 training steps** because each City-Networks epoch has one update. The interval, utilization
-target and initial uniformity weight are overridable through the runner. Ten steps is a preliminary setting.
-Use `--quark-routing-loss-weight` to override the overall routing loss coefficient. In a City-Networks suite,
-the launcher applies this option only to QuARK.
+QuARK uses the settings of the archived seed-0 pilot with the highest validation accuracy: a shared 10-bit
+router, attached gradients, global chunk summaries, fixed uniformity weight $\lambda_{\mathrm{U}}=2.0$, and
+overall routing-loss coefficient 0.00213333312. The controller is disabled. The auxiliary sample target is
+1,024, the collision temperature is 0.25, router dropout is 0.1, and the initial summary gate is 0.1.
+To run a controller ablation explicitly,
+pass `--quark-auto-uniformity` with the desired target and update interval. The shell launcher applies any
+`--quark-routing-loss-weight` override only to QuARK.
 
-AdamW defaults to learning rate 0.001, weight decay 0.00001, gradient clipping 5, FP32 and cosine decay, with
-linear warmup over the integer floor of 1% of planned updates. Use `--num-epochs` as the full-graph update
-budget and `--validate-every-epochs` for the evaluation cadence. Validation also runs at the final epoch.
-The runner exposes `--patience`, `--patience-min-epochs`, `--patience-delta`, `--learning-rate`, and
-`--warmup-steps-fraction`. The City-Networks launcher uses 50 epochs of patience for preliminary and diagnostic
-runs, measured from the epoch of the best validation accuracy. Ties do not reset patience. The runner validates
-at the deadline if it falls between scheduled checks. It stops if the score has not strictly improved and the
-launcher proceeds to the next method. The profile and comparison phases default to fixed budgets.
-Pass `--patience-epochs N` to choose a different limit or enable patience for another phase. Use
-`--disable-early-stopping` for a full-length replay.
+AdamW runs in FP32 with constant learning rate 0.0005 and weight decay 0.00001. GraphGPS uses no warmup or
+gradient clipping. Each epoch processes one full graph and performs one optimizer update. The default budget
+is 10,000 updates without early stopping. Validation runs at step 1, every 100 updates, and at the final
+update. The released Paris YAML uses a 20,000-update budget, which can be selected with `--num-epochs 20000`.
+Use `--patience` to stop after a specified number of validation checks without a strict accuracy improvement.
+GraphGPS on CUDA offloads tensors saved for backward to CPU by default, as in the pilots. GPU peak allocation
+omits that host memory. Use the same placement policy for all methods in a timing comparison.
 
 ## Run and aggregate
 
@@ -88,15 +91,13 @@ bash experiments/reproduce.sh city-networks-paris --dry-run
 bash experiments/reproduce.sh city-networks-paris --method quark
 ```
 
-The two launcher commands describe and run a short preliminary budget by default. To measure full-context
+The two launcher commands describe and run the 10,000-update default protocol. To measure full-context
 feasibility, run the following five-update suite. Set a distinct `RUN_SET_NAME` per invocation. The launcher
 preserves each method log and continues with the next method on failure.
 
 ```bash
 RUN_SET_NAME=paris-profile bash experiments/reproduce.sh city-networks-paris \
   --phase profile --num-epochs 5 --validate-every-epochs 1
-RUN_SET_NAME=paris-pilot bash experiments/reproduce.sh city-networks-paris \
-  --phase preliminary --num-epochs 32 --validate-every-epochs 5
 ```
 
 Preliminary runs write training loss, accuracy, learning rate and validation curves directly to TensorBoard
@@ -114,12 +115,12 @@ poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_network
   --tensorboard-log-steps 10 --validate-every-epochs 6 --disable-early-stopping
 ```
 
-Once a common protocol has been selected, set `CITY_EPOCHS` and `CITY_VALIDATION_EPOCHS` to the approved
-training budget and validation cadence. The run directory includes the city, phase and a run-set name.
+For a three-seed comparison, specify a budget of at least 10,000 optimizer steps. The run directory includes
+the city, phase, and run-set name.
 
 ```bash
 RUN_SET_NAME=paris-comparison bash experiments/reproduce.sh city-networks-paris \
-  --phase comparison --num-epochs "$CITY_EPOCHS" --validate-every-epochs "$CITY_VALIDATION_EPOCHS"
+  --phase comparison --num-epochs 10000
 poetry run python experiments/summarize_results.py city-networks-paris \
   "$QUA_OUT_DIR/experiments/city-networks/paris/comparison/paris-comparison"
 ```
@@ -130,9 +131,11 @@ and validation time, and maximum allocated memory. Training time is synchronized
 and checkpoint writes. The runner saves per-epoch metrics and timings in `history.jsonl`, a validation-selected
 checkpoint, an effective configuration, and a `run_result.json`. CUDA OOM failures produce `failure.json`.
 
-## Random-walk feature pilot
+## Earlier Products-style feature pilot
 
-The opt-in `--random-walk-pe` flag appends exact return probabilities for walk lengths 1 through 16 to the
+Use `--backbone products` to replay the earlier two-layer reversible Transformer with its single input GCN,
+cosine schedule, warmup, and gradient clipping. The opt-in `--random-walk-pe` flag appends exact return
+probabilities for walk lengths 1 through 16 to the
 37 released node features. It uses the same PyG transform as MalNetTiny, computed from the full unweighted
 road graph without labels, and caches the result under `datasets/derived/city-networks/1.0/random-walk-pe`.
 The common architecture, supervision, and full context are unchanged. The run metadata records the input
@@ -140,7 +143,7 @@ feature count and walk length.
 
 ```bash
 RUN_SET_NAME=paris-walk16-quark bash experiments/reproduce.sh city-networks-paris \
-  --phase diagnostics --method quark --random-walk-pe --num-epochs 500 \
+  --backbone products --phase diagnostics --method quark --random-walk-pe --num-epochs 500 \
   --validate-every-epochs 25 --tensorboard-log-steps 25 --disable-early-stopping \
   --quark-routing-loss-weight 0.05
 ```
@@ -152,46 +155,24 @@ Add `--no-gcn` and use a separate run-set name to test whether the same random-w
 graph convolution. The input projection feeds GELU directly, with the shared weights initialized identically
 for a given seed. The GCN stays enabled by default.
 
-## Paris GraphGPS attention ablation
+## Archived fixed-weight QuARK pilot settings
 
-The tracked runner provides a GraphGPS backbone with parallel GCN and global-attention branches. Each branch
-has a residual connection and batch normalization. Their outputs are added before a residual two-layer ReLU
-feed-forward block and a final batch normalization. The attention swap keeps the same seeded GCN, feed-forward,
-normalization, classification, and attention output-projection parameters. The six methods use the same
-attention implementations as the published QuARK benchmarks.
-[GraphGPS paper](https://arxiv.org/abs/2205.12454), [City-Networks benchmark](https://github.com/LeonResearch/City-Networks)
-
-With `--backbone graphgps`, the defaults follow the released Paris YAML. The model uses 16 layers, width 32,
-one head, branch dropout 0.2, and the 37 released augmented features. AdamW uses a constant learning rate of
-0.0005, weight decay of 0.00001, and FP32. Each full-graph pass gives one optimizer step. The default budget is
-20,000 steps, with validation at step 1, every 100 steps, and at the requested final step. Set `--patience`
-to count validation checks without a strict accuracy improvement. Use `--evaluate-test` to score the held-out
-test split once after restoring the validation-selected checkpoint.
-
-Run a short synthetic check with the same TensorBoard writer used for the other benchmarks.
+The archived seed-0 run used patience of 25 validation checks and TensorBoard routing diagnostics every
+100 optimizer steps. The command below uses the same training and routing settings. The GraphGPS model
+now constructs its own layers directly. Fresh runs use a different parameter initialization from the
+archived adapter at the same seed. Omit `--patience 25` for the fixed 10,000-update budget.
 
 ```bash
 poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
-  --backbone graphgps --phase smoke --config city_networks_quark \
-  --num-epochs 2 --tensorboard-log-steps 1 --unique-postfix graphgps-smoke
+  --city paris --phase diagnostics --config city_networks_quark \
+  --patience 25 --evaluate-test --unique-postfix shared-10bit-fixed-2.0
 ```
 
-To reproduce the attached shared-router pilot settings, use width 128 and seed 0. The QuARK objective
-has coefficient 0.00213333312 and uses fixed uniformity weight $\lambda_{\mathrm{U}}=2.0$, ten routing bits
-per head, and global chunk summaries. Optional CPU offloading of tensors saved for backward is included
-below to match the pilot. GPU peak allocation alone omits the offloaded host memory.
-
-```bash
-poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
-  --backbone graphgps --city paris --phase diagnostics --config city_networks_quark \
-  --graphgps-width 128 --seed 0 --num-epochs 10000 --patience 25 \
-  --quark-num-bits 10 --quark-fixed-uniformity-weight 2.0 --quark-routing-loss-weight 0.00213333312 \
-  --offload-saved-tensors --tensorboard-log-steps 100 --evaluate-test --unique-postfix shared-10bit
-```
+Use `--quark-fixed-uniformity-weight 1.5` and a distinct output postfix to use the earlier pilot's weight.
 
 Use `--config city_networks_lsh --lsh-bucket-factors 32 32` for a 1,024-bucket LSH comparison.
-Omit the QuARK overrides when switching methods. For timing comparisons, use
-the same offload policy and disable step diagnostics across methods. Epoch-level TensorBoard training and
+For timing comparisons, use the same offload policy and disable step diagnostics across methods.
+Epoch-level TensorBoard training and
 validation metrics are still logged. Standard run outputs include the effective configuration, split masks,
 history, validation-selected checkpoint, and run result. The GraphGPS runner loads City-Networks through PyG
 and requires no checkout of the authors' repository.

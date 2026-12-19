@@ -33,12 +33,18 @@ def test_openabc_d_diagnostic_seed_only_excluded_from_timing(tmp_path: Path) -> 
     assert result["test_delay_mae"] == {"min": 52, "median": 53, "max": 54}
 
 
-def _write_city_run(tmp_path: Path, *, seed: int, **overrides: Any) -> None:
-    """Write a synthetic record with the standard City-Networks result schema."""
+def _write_city_run(tmp_path: Path, *, seed: int, **overrides: object) -> None:
+    """Write a synthetic record with the standard City-Networks result schema.
+
+    Args:
+        tmp_path: Temporary root for the run group.
+        seed: Training seed stored in the result.
+        **overrides: Result fields to replace in the fixture.
+    """
     method = overrides.get("method", "quark")
     folder = tmp_path / f"city_networks_paris_{method}" / f"run_{seed}"
     folder.mkdir(parents=True, exist_ok=True)
-    result = {
+    result: dict[str, object] = {
         "dataset": "city-networks",
         "city": "paris",
         "method": "quark",
@@ -101,7 +107,11 @@ def test_city_summary_rejects_incomparable_runs(tmp_path: Path, changes: dict[st
 
 
 def test_graphgps_summary_compares_same_graph_with_method_specific_padding(tmp_path: Path) -> None:
-    """Combine Performer and QuARK results when only the kernel padding differs."""
+    """Combine Performer and QuARK results when only the kernel padding differs.
+
+    Args:
+        tmp_path: Temporary root for the saved GraphGPS seed results.
+    """
     protocol = {"backbone": "graphgps", "chunk_length": 64, "num_epochs": 10_000}
     for seed in (52, 53, 54):
         _write_city_run(tmp_path, seed=seed, method="performer", padded_context_nodes=114127, protocol=protocol)

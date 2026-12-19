@@ -1,7 +1,7 @@
 """Test the GraphGPS attention swap, context alignment, and routing gradients."""
 
 from dataclasses import replace
-from typing import cast
+from typing import Mapping, cast
 
 import pytest
 import torch
@@ -13,17 +13,30 @@ from quark_attention.benchmarks.gnn.city_networks_data import synthetic_city_gra
 from quark_attention.benchmarks.gnn.common import run_city_networks as training
 from quark_attention.benchmarks.gnn.models.city_networks_graphgps import CityGraphGPS, GraphGPSLayer
 from quark_attention.benchmarks.gnn.run_scripts import run_city_networks_exp as runner
-from quark_attention.models.transformer.custom_reformer.model import ReformerAttention
+from quark_attention.models.transformer.custom_reformer.model import CustomReformerEncoder
 from quark_attention.models.transformer.custom_reformer.quark_attention import QuarkAttention
 
 METHODS = ("quark", "lsh", "performer", "linear_transformer", "efficient_attention", "isab")
 
 
 def _model(method: str, nodes: int, *options: str) -> CityGraphGPS:
-    config = runner.get_experiment_config(
-        ["--backbone", "graphgps", "--config", f"city_networks_{method}", "--graphgps-width", "16", *options]
-    )
-    config.reformer_config.attn_layers = config.reformer_config.attn_layers[:2]
+    """Build a two-layer GraphGPS model for synthetic regression tests.
+
+    Args:
+        method: Global attention operator to install.
+        nodes: Number of nodes in the synthetic graph.
+        *options: Additional CLI arguments for the attention configuration.
+
+    Returns:
+        A classifier configured for the synthetic graph's full context.
+    """
+    config = runner.get_experiment_config(["--config", f"city_networks_{method}", *options])
+    encoder = config.reformer_config
+    encoder.attn_layers = encoder.attn_layers[:2]
+    encoder.hidden_size = 16
+    encoder.feed_forward_size = 32
+    assert encoder.config_attention is not None
+    encoder.config_attention.attn_head_size = 16
     runner.set_context_length(config=config, nodes=nodes)
     return cast(CityGraphGPS, training._build_model(config, in_channels=37))
 
@@ -32,8 +45,14 @@ def _model(method: str, nodes: int, *options: str) -> CityGraphGPS:
 def test_attention_swap_preserves_shared_parameters_and_processes_every_node(
     method: str, mocker: MockerFixture
 ) -> None:
-    """Each operator sees the full graph while the GCN, norms, FFN, and readout start identically."""
+    """Check full-graph attention and common backbone initialization across methods.
+
+    Args:
+        method: Global attention operator under test.
+        mocker: Pytest fixture used to inspect the first attention call.
+    """
     graph = synthetic_city_graph(nodes=67)
+    reformer_init = mocker.spy(CustomReformerEncoder, "__init__")
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(19)
         reference_model = _model("quark", nodes=67)
@@ -43,6 +62,7 @@ def test_attention_swap_preserves_shared_parameters_and_processes_every_node(
         assert torch.equal(torch.get_rng_state(), expected_rng)
 
     assert not any(isinstance(module, nn.MultiheadAttention) for module in model.modules())
+    reformer_init.assert_not_called()
     torch.testing.assert_close(model.input_projection.state_dict(), reference_model.input_projection.state_dict())
     torch.testing.assert_close(model.classifier.state_dict(), reference_model.classifier.state_dict())
     for actual, expected in zip(model.trunk.layers, reference_model.trunk.layers, strict=True):
@@ -71,7 +91,11 @@ def test_attention_swap_preserves_shared_parameters_and_processes_every_node(
 
 @pytest.mark.parametrize("method", ("quark", "lsh"))
 def test_sparse_attention_preserves_node_order(method: str) -> None:
-    """Apply a node permutation within one chunk and recover the corresponding logits."""
+    """Check that the logits follow a node permutation within one attention chunk.
+
+    Args:
+        method: Sparse attention operator under test.
+    """
     graph = synthetic_city_graph(nodes=19)
     order = torch.randperm(19, generator=torch.Generator().manual_seed(11))
     model = _model(method, nodes=19).eval()
@@ -85,7 +109,11 @@ def test_sparse_attention_preserves_node_order(method: str) -> None:
 
 @pytest.mark.parametrize("detach", (False, True))
 def test_routing_loss_gradient_reaches_requested_parameters(detach: bool) -> None:
-    """The routing objective always trains the router and only shapes Q/K when attached."""
+    """Check the routing objective's gradient paths to the encoder and the attention projections.
+
+    Args:
+        detach: Whether sampled projection outputs are detached from the auxiliary objective.
+    """
     graph = synthetic_city_graph()
     model = _model(
         "quark",
@@ -97,7 +125,6 @@ def test_routing_loss_gradient_reaches_requested_parameters(detach: bool) -> Non
         *(("--quark-detach-samples",) if detach else ()),
     )
     first = cast(GraphGPSLayer, model.trunk.layers[0])
-    assert isinstance(first.attention, ReformerAttention)
     attention = cast(QuarkAttention, first.attention.self_attention)
     projection = tuple(attention.qkv_transform.parameters())
     _, output = model(training.model_input(graph, device=torch.device("cpu")))
@@ -120,8 +147,8 @@ def test_graphgps_training_is_independent_of_held_out_labels() -> None:
     """A full-context optimizer step uses training labels and keeps the configured constant learning rate."""
     graph = synthetic_city_graph()
     modified = replace(graph, labels=torch.where(graph.masks[0], graph.labels, (graph.labels + 1) % 10))
-    results = []
-    models = []
+    results: list[tuple[training.NodeMetrics, float, float]] = []
+    model_states: list[Mapping[str, torch.Tensor]] = []
     with torch.random.fork_rng(devices=[]):
         for candidate in (graph, modified):
             torch.manual_seed(7)
@@ -141,16 +168,18 @@ def test_graphgps_training_is_independent_of_held_out_labels() -> None:
                     offload_saved_tensors=True,
                 )
             )
-            models.append(model.state_dict())
+            model_states.append(model.state_dict())
             assert optimizer.param_groups[0]["lr"] == 0.0005
     assert results[0] == results[1]
-    torch.testing.assert_close(models[0], models[1], rtol=0, atol=0, equal_nan=True)
+    torch.testing.assert_close(model_states[0], model_states[1], rtol=0, atol=0, equal_nan=True)
 
 
 def test_per_layer_routing_controller_updates_only_on_training_steps() -> None:
     """Keep independent routers and apply feedback on the configured training cadence."""
     graph = synthetic_city_graph()
-    model = _model("quark", 67, "--quark-per-layer-router", "--quark-controller-interval-steps", "2")
+    model = _model(
+        "quark", 67, "--quark-per-layer-router", "--quark-auto-uniformity", "--quark-controller-interval-steps", "2"
+    )
     routers = model.trunk.quark_layer_encoders
     assert model.trunk.quark_encoder is None
     assert len(routers) == 2 and routers["0"] is not routers["1"]
