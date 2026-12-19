@@ -584,7 +584,7 @@ class ReformerAttention(nn.Module):
 
         self.attn_type: str = configured_attn_type.lower()
 
-        self.layer_norm: nn.LayerNorm = nn.LayerNorm(normalized_shape=config.hidden_size, eps=config.layer_norm_eps)
+        self.layer_norm: nn.Module = nn.LayerNorm(normalized_shape=config.hidden_size, eps=config.layer_norm_eps)
 
         self.self_attention: nn.Module
 
@@ -2082,7 +2082,7 @@ class CustomReformerEncoder(nn.Module):
         self.quark_layer_encoders = quark_modules.layer_encoders
         self.layers: nn.ModuleList = self._build_reformer_layers(config)
 
-        self.layer_norm: nn.LayerNorm = nn.LayerNorm(normalized_shape=2 * config.hidden_size, eps=config.layer_norm_eps)
+        self.layer_norm: nn.Module = nn.LayerNorm(normalized_shape=2 * config.hidden_size, eps=config.layer_norm_eps)
 
         self.quark_layers_loss_count_normalizer = max(
             1,

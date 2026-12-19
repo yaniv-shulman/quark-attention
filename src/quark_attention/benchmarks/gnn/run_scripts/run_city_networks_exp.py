@@ -2,6 +2,7 @@
 
 import argparse
 import math
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Sequence, cast
@@ -34,8 +35,12 @@ from quark_attention.benchmarks.gnn.common.run_city_networks import (
     run_city_networks_experiment,
 )
 from quark_attention.context.context import get_experiments_dir
+from quark_attention.models.transformer.custom_reformer.config import MAX_QUARK_NUM_BITS
+from quark_attention.utils.gnn_common import DEFAULT_PATIENCE_DELTA
 
 CITY_PHASES = ("preliminary", "profile", "diagnostics", "comparison", "smoke")
+GRAPHGPS_LAYERS = 16
+GRAPHGPS_HEADS = 1
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -47,6 +52,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--city", choices=CITY_SIZES, default="paris")
     parser.add_argument("--phase", choices=CITY_PHASES, default="preliminary")
+    parser.add_argument("--backbone", choices=("products", "graphgps"), default="products")
+    parser.add_argument("--graphgps-width", type=int, help="GraphGPS hidden width (released Paris setting: 32).")
+    parser.add_argument("--offload-saved-tensors", action="store_true", help="Store GraphGPS backward tensors on CPU.")
+    parser.add_argument("--evaluate-test", action="store_true", help="Score test once using the selected checkpoint.")
     parser.add_argument("--device", choices=("cpu", "cuda"), help="Defaults to CPU for smoke and CUDA otherwise.")
     parser.add_argument("--split-seed", type=int, help="Only for synthetic smoke runs. Real cities use released masks.")
     parser.add_argument("--random-walk-pe", action="store_true", help="Append 16 unweighted random-walk features.")
@@ -64,23 +73,99 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--quark-controller-interval-steps", type=int)
     parser.add_argument("--quark-target-utilization", type=float)
     parser.add_argument("--quark-uniformity-weight", type=float)
+    parser.add_argument("--quark-fixed-uniformity-weight", type=float, help="Set a fixed weight and disable feedback.")
+    parser.add_argument("--quark-num-bits", type=int, help="Number of routing bits per attention head.")
+    parser.add_argument("--quark-per-layer-router", action="store_true")
+    parser.add_argument(
+        "--quark-detach-samples", action="store_true", help="Restrict auxiliary gradients to the router."
+    )
     parser.add_argument("--quark-routing-loss-weight", type=float, help="Weight of the full QuARK routing loss.")
+    parser.add_argument("--lsh-bucket-factors", nargs="+", type=int, help="Override LSH bucket factorization.")
+    parser.set_defaults(patience=None, patience_delta=None, patience_min_epoch_fraction=None)
     return parser
+
+
+def _set_protocol_defaults(
+    config: CityExperimentConfig, args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> None:
+    """Set the backbone's protocol before applying explicitly supplied CLI overrides."""
+    graphgps = args.backbone == "graphgps"
+    config.backbone = args.backbone
+    config.offload_saved_tensors = args.offload_saved_tensors
+    config.evaluate_test = args.evaluate_test
+    if not graphgps and (args.graphgps_width is not None or config.offload_saved_tensors):
+        parser.error("--graphgps-width and CPU offload require the GraphGPS backbone.")
+    if args.patience_delta is None:
+        args.patience_delta = 0.0 if graphgps else DEFAULT_PATIENCE_DELTA
+    if args.patience_min_epoch_fraction is None:
+        args.patience_min_epoch_fraction = 0.0 if graphgps else 0.5
+    if not graphgps:
+        if args.patience is None:
+            args.patience = 10
+        return
+    if args.random_walk_pe or not args.use_gcn:
+        parser.error("GraphGPS requires graph convolution and the released features without positional encodings.")
+    if args.warmup_steps_fraction is not None:
+        parser.error("The GraphGPS protocol uses a constant learning rate without warmup.")
+    width = args.graphgps_width if args.graphgps_width is not None else 32
+    if width < 1:
+        parser.error("GraphGPS width must be positive.")
+    model = config.reformer_config
+    attention = model.config_attention
+    if attention is None:
+        parser.error("GraphGPS requires attention settings.")
+    model.hidden_size = width
+    model.hidden_dropout_prob = 0.0
+    model.attn_layers = [config.method] * GRAPHGPS_LAYERS
+    attention.num_attn_heads = GRAPHGPS_HEADS
+    attention.attn_head_size = width // GRAPHGPS_HEADS
+    attention.attn_probs_dropout_prob = 0.0
+    config.graphgps_dropout = 0.2
+    config.use_batch_norm = True
+    config.learning_rate = 5e-4
+    config.weight_decay = 1e-5
+    config.warmup_steps_fraction = 0.0
+    config.grad_clip_norm = None
+    config.num_epochs = 20_000
+    config.validation_every_epochs = 100
+    config.seed = 0
 
 
 def _quark_overrides(config: CityExperimentConfig, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     routing_weight: float | None = args.quark_routing_loss_weight
+    fixed_weight: float | None = args.quark_fixed_uniformity_weight
+    num_bits: int | None = args.quark_num_bits
     controller_override = any(
         value is not None
         for value in (args.quark_controller_interval_steps, args.quark_target_utilization, args.quark_uniformity_weight)
     )
-    if routing_weight is None and not controller_override:
+    if (
+        routing_weight is None
+        and fixed_weight is None
+        and num_bits is None
+        and not controller_override
+        and not args.quark_per_layer_router
+        and not args.quark_detach_samples
+    ):
         return
     attention = config.reformer_config.config_attention
     bucket = attention.config_bucket_attention if attention is not None else None
     router = bucket.config_quark_attention if bucket is not None else None
     if router is None:
         parser.error("Routing overrides require QuARK attention.")
+    if fixed_weight is not None:
+        if controller_override or not math.isfinite(fixed_weight) or fixed_weight < 0:
+            parser.error("Fixed uniformity must be finite, nonnegative, and used without controller overrides.")
+        router.attention_bucket_auto_uniformity = False
+        router.attention_bucket_uniformity_weight = fixed_weight
+    if num_bits is not None:
+        if not 1 <= num_bits <= MAX_QUARK_NUM_BITS:
+            parser.error(f"--quark-num-bits must be in [1, {MAX_QUARK_NUM_BITS}].")
+        router.num_bits = num_bits
+    if args.quark_per_layer_router:
+        router.share_routing_encoder = False
+    if args.quark_detach_samples:
+        router.quark_auxiliary_detach_samples = True
     if controller_override and not router.attention_bucket_auto_uniformity:
         parser.error("Uniformity overrides require the QuARK controller.")
     if routing_weight is not None:
@@ -103,6 +188,18 @@ def _quark_overrides(config: CityExperimentConfig, args: argparse.Namespace, par
         ):
             parser.error("--quark-uniformity-weight must be within the controller bounds.")
         router.attention_bucket_uniformity_weight = args.quark_uniformity_weight
+
+
+def _lsh_overrides(config: CityExperimentConfig, factors: list[int] | None, parser: argparse.ArgumentParser) -> None:
+    """Replace the LSH factorization when the command explicitly supplies a bucket count."""
+    if factors is None:
+        return
+    attention = config.reformer_config.config_attention
+    bucket = attention.config_bucket_attention if attention is not None else None
+    lsh = bucket.config_lsh_attention if bucket is not None else None
+    if bucket is None or lsh is None or any(factor < 2 or factor % 2 != 0 for factor in factors):
+        parser.error("--lsh-bucket-factors requires LSH and positive even factors.")
+    bucket.config_lsh_attention = replace(lsh, num_buckets=factors)
 
 
 def _validate_options(config: CityExperimentConfig, parser: argparse.ArgumentParser) -> None:
@@ -156,13 +253,14 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
         if error.name != f"quark_attention.benchmarks.gnn.configs.{name}":
             raise
         parser.error(f"Unknown City-Networks configuration {name!r}.")
+    copy_attention_settings(config=config)
+    _set_protocol_defaults(config, args, parser)
     apply_common_overrides(config=config, args=args)
     config.patience_epochs = args.patience_epochs
     if config.patience_epochs is not None:
         if args.disable_early_stopping or config.patience_epochs < 1:
             parser.error("--patience-epochs requires a positive interval and early stopping enabled.")
         config.patience = None
-    copy_attention_settings(config=config)
     config.city = args.city
     config.phase = args.phase
     config.device_name = args.device if args.device is not None else ("cpu" if args.phase == "smoke" else "cuda")
@@ -192,10 +290,12 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
             setattr(config, setting, value)
 
     city = "synthetic" if config.phase == "smoke" else config.city
-    config.experiment_base_name = f"city_networks_{city}_{config.method}"
+    backbone_suffix = "_graphgps" if config.backbone == "graphgps" else ""
+    config.experiment_base_name = f"city_networks_{city}{backbone_suffix}_{config.method}"
     if config.experiments_dir is None:
         config.experiments_dir = get_experiments_dir() / "city-networks" / city / config.phase
     _quark_overrides(config, args, parser)
+    _lsh_overrides(config, args.lsh_bucket_factors, parser)
     _validate_options(config, parser)
     return config
 
@@ -208,7 +308,7 @@ def set_context_length(*, config: CityExperimentConfig, nodes: int) -> int:
         nodes: Unpadded number of nodes in the full graph.
 
     Returns:
-        Sequence length after the Products model's chunk padding.
+        Sequence length after the configured model's chunk padding.
 
     Raises:
         ValueError: If the graph is empty or attention settings are missing.
@@ -216,7 +316,8 @@ def set_context_length(*, config: CityExperimentConfig, nodes: int) -> int:
     attention = config.reformer_config.config_attention
     if nodes < 1 or attention is None:
         raise ValueError("A nonempty graph and attention settings are required.")
-    padded = nodes + (-nodes % attention.attn_chunk_length)
+    pad_to_chunk = config.backbone == "products" or config.method in ("quark", "lsh")
+    padded = nodes + (-nodes % attention.attn_chunk_length) if pad_to_chunk else nodes
     config.reformer_config.max_sequence_length = padded
     return padded
 

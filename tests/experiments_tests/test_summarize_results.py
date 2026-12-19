@@ -35,7 +35,8 @@ def test_openabc_d_diagnostic_seed_only_excluded_from_timing(tmp_path: Path) -> 
 
 def _write_city_run(tmp_path: Path, *, seed: int, **overrides: Any) -> None:
     """Write a synthetic record with the standard City-Networks result schema."""
-    folder = tmp_path / "city_networks_paris_quark" / f"run_{seed}"
+    method = overrides.get("method", "quark")
+    folder = tmp_path / f"city_networks_paris_{method}" / f"run_{seed}"
     folder.mkdir(parents=True, exist_ok=True)
     result = {
         "dataset": "city-networks",
@@ -97,3 +98,18 @@ def test_city_summary_rejects_incomparable_runs(tmp_path: Path, changes: dict[st
     _write_city_run(tmp_path, seed=54, **changes)
     with pytest.raises(ValueError, match=message):
         summarize(tmp_path, suite="city-networks-paris", labels=("quark",))
+
+
+def test_graphgps_summary_compares_same_graph_with_method_specific_padding(tmp_path: Path) -> None:
+    """Combine Performer and QuARK results when only the kernel padding differs."""
+    protocol = {"backbone": "graphgps", "chunk_length": 64, "num_epochs": 10_000}
+    for seed in (52, 53, 54):
+        _write_city_run(tmp_path, seed=seed, method="performer", padded_context_nodes=114127, protocol=protocol)
+        _write_city_run(tmp_path, seed=seed, protocol=protocol)
+    result = summarize(tmp_path, suite="city-networks-paris", labels=("performer", "quark"))
+    assert result["performer"]["context_nodes"] == result["quark"]["context_nodes"] == 114127
+    assert result["performer"]["padded_context_nodes"] == 114127
+    assert result["quark"]["padded_context_nodes"] == 114176
+    _write_city_run(tmp_path, seed=54, padded_context_nodes=114127, protocol=protocol)
+    with pytest.raises(ValueError, match="inconsistent GraphGPS padding"):
+        summarize(tmp_path, suite="city-networks-paris", labels=("performer", "quark"))

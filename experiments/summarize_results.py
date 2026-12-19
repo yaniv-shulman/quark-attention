@@ -74,6 +74,36 @@ def load_results(run_set: Path, label: str) -> list[dict[str, Any]]:
     return [json.loads(path.read_text()) for path in sorted(groups[0].glob("run_*/run_result.json"))]
 
 
+def _city_protocol_signature(run: dict[str, Any], *, city: str, label: str) -> tuple[Any, ...]:
+    if (
+        run.get("dataset") != "city-networks"
+        or run.get("city") != city
+        or run.get("method") != label
+        or run.get("phase") != "comparison"
+        or run.get("context_mode") != "full_graph"
+        or run.get("split_source") != "released"
+        or run.get("precision") != "fp32"
+        or run.get("instrumented") is not False
+    ):
+        raise ValueError(f"{label} must contain ordinary full-graph comparison runs for {city}.")
+    split = run.get("split_sha256")
+    nodes = run.get("context_nodes")
+    padded = run.get("padded_context_nodes")
+    protocol = run.get("protocol")
+    if split is None or not isinstance(protocol, dict):
+        raise ValueError(f"{label} lacks City-Networks split or protocol provenance.")
+    if protocol.get("backbone") == "graphgps":
+        chunk = protocol.get("chunk_length")
+        if not isinstance(nodes, int) or nodes < 1 or not isinstance(chunk, int) or chunk < 1:
+            raise ValueError(f"{label} lacks GraphGPS context or chunk length.")
+        expected = nodes + (-nodes % chunk) if label in ("quark", "lsh") else nodes
+        if padded != expected:
+            raise ValueError(f"{label} has inconsistent GraphGPS padding for its full-graph context.")
+        # GraphGPS gives every method the same nodes. Only chunked operators have internal padding.
+        padded = None
+    return split, nodes, padded, protocol, run.get("device"), run.get("gpu")
+
+
 def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, dict[str, object]]:
     """
     Calculate table statistics while retaining each seed's task scores.
@@ -111,30 +141,7 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
 
         if city is not None:
             for run in runs:
-                if (
-                    run.get("dataset") != "city-networks"
-                    or run.get("city") != city
-                    or run.get("method") != label
-                    or run.get("phase") != "comparison"
-                    or run.get("context_mode") != "full_graph"
-                    or run.get("split_source") != "released"
-                    or run.get("precision") != "fp32"
-                    or run.get("instrumented") is not False
-                ):
-                    raise ValueError(f"{label} must contain ordinary full-graph comparison runs for {city}.")
-                shared = tuple(
-                    run.get(field)
-                    for field in (
-                        "split_sha256",
-                        "context_nodes",
-                        "padded_context_nodes",
-                        "protocol",
-                        "device",
-                        "gpu",
-                    )
-                )
-                if shared[0] is None or shared[3] is None:
-                    raise ValueError(f"{label} lacks City-Networks split or protocol provenance.")
+                shared = _city_protocol_signature(run, city=city, label=label)
                 if city_protocol is None:
                     city_protocol = shared
                 if shared != city_protocol:

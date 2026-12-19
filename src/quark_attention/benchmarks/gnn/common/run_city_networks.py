@@ -1,8 +1,10 @@
-"""Train the Products-style node model on one complete City-Networks graph."""
+"""Train node classifiers on one complete City-Networks graph."""
 
 import json
 import platform
+import statistics
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -23,6 +25,7 @@ from quark_attention.benchmarks.gnn.common.experiment_persistence import (
 from quark_attention.benchmarks.gnn.common.run_node_prop import _weighted_quark_auxiliary_losses
 from quark_attention.benchmarks.gnn.common.train import get_cosine_schedule_with_warmup, log_step_to_tensorboard
 from quark_attention.benchmarks.gnn.common.validation import ValidationProgress
+from quark_attention.benchmarks.gnn.models.city_networks_graphgps import CityGraphGPS
 from quark_attention.benchmarks.gnn.models.products_custom_reformer import NodeReformer
 from quark_attention.models.transformer.custom_reformer.config import ConfigCustomReformerEncoder
 from quark_attention.utils import tensorboard_logger
@@ -38,6 +41,7 @@ from quark_attention.utils.tensorboard_logger import (
 )
 
 MIB = 1024**2
+CityNodeModel = NodeReformer | CityGraphGPS
 
 
 class CityExperimentConfig(ExperimentConfig):
@@ -46,10 +50,11 @@ class CityExperimentConfig(ExperimentConfig):
     city: str
     phase: str
     method: str
+    backbone: str
     learning_rate: float
     weight_decay: float
     warmup_steps_fraction: float
-    grad_clip_norm: float
+    grad_clip_norm: float | None
     use_batch_norm: bool
     use_gcn: bool
     validation_every_epochs: int
@@ -59,6 +64,9 @@ class CityExperimentConfig(ExperimentConfig):
     split_seed: int | None
     device_name: str | None
     reformer_config: ConfigCustomReformerEncoder
+    graphgps_dropout: float
+    offload_saved_tensors: bool
+    evaluate_test: bool
 
 
 @dataclass(frozen=True)
@@ -124,13 +132,14 @@ def masked_metrics(logits: torch.Tensor, targets: SplitTargets) -> tuple[torch.T
 
 def train_step(
     *,
-    model: NodeReformer,
+    model: CityNodeModel,
     data: Data,
     targets: SplitTargets,
     optimizer: torch.optim.Optimizer,
-    scheduler: LRScheduler,
-    grad_clip_norm: float,
+    scheduler: LRScheduler | None,
+    grad_clip_norm: float | None,
     record_diagnostics: bool,
+    offload_saved_tensors: bool = False,
 ) -> tuple[NodeMetrics, float, float]:
     """Update once from the full graph and the training labels.
 
@@ -139,9 +148,10 @@ def train_step(
         data: Label-free full graph with one output per node.
         targets: Training node indices and labels.
         optimizer: Optimizer to step once.
-        scheduler: Learning-rate schedule to step after the optimizer.
-        grad_clip_norm: Maximum global gradient norm.
+        scheduler: Learning-rate schedule to step after the optimizer, if configured.
+        grad_clip_norm: Maximum global gradient norm, if clipping is configured.
         record_diagnostics: Enable the existing routing summaries for this step.
+        offload_saved_tensors: Store tensors needed for backward in host memory.
 
     Returns:
         Supervised metrics, weighted routing loss, and total objective.
@@ -149,24 +159,32 @@ def train_step(
     model.train()
     optimizer.zero_grad(set_to_none=True)
     tensorboard_logger.should_record_step_summaries = record_diagnostics
+    saved_tensors = (
+        torch.autograd.graph.save_on_cpu(pin_memory=data.x.device.type == "cuda")
+        if offload_saved_tensors
+        else nullcontext()
+    )
     try:
-        logits, outputs = model(data=data)
+        with saved_tensors:
+            logits, outputs = model(data=data)
+            supervised, accuracy = masked_metrics(logits, targets)
+            auxiliary = _weighted_quark_auxiliary_losses(model=model, encoder_outputs=outputs, device=logits.device)
+            total = supervised + auxiliary
     finally:
         tensorboard_logger.should_record_step_summaries = False
-    supervised, accuracy = masked_metrics(logits, targets)
-    auxiliary = _weighted_quark_auxiliary_losses(model=model, encoder_outputs=outputs, device=logits.device)
-    total = supervised + auxiliary
-    total.backward()
-    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip_norm, error_if_nonfinite=True)
     if not torch.isfinite(total.detach()).item():
-        raise FloatingPointError(f"Nonfinite City-Networks objective (gradient norm {norm.item()}).")
+        raise FloatingPointError("Nonfinite City-Networks objective.")
+    total.backward()
+    if grad_clip_norm is not None:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip_norm, error_if_nonfinite=True)
     optimizer.step()
-    scheduler.step()
+    if scheduler is not None:
+        scheduler.step()
     return NodeMetrics(supervised.item(), accuracy.item()), auxiliary.item(), total.item()
 
 
 @torch.no_grad()
-def evaluate(model: NodeReformer, data: Data, targets: SplitTargets) -> NodeMetrics:
+def evaluate(model: CityNodeModel, data: Data, targets: SplitTargets) -> NodeMetrics:
     """Run a label-free full-graph forward pass and score one held-out split.
 
     Args:
@@ -183,7 +201,7 @@ def evaluate(model: NodeReformer, data: Data, targets: SplitTargets) -> NodeMetr
     return NodeMetrics(loss.item(), accuracy.item())
 
 
-def restore_best_checkpoint(*, model: NodeReformer, checkpoint_path: Path) -> dict[str, Any]:
+def restore_best_checkpoint(*, model: CityNodeModel, checkpoint_path: Path) -> dict[str, Any]:
     """Restore saved weights and controller state without requiring the original device.
 
     Args:
@@ -205,7 +223,7 @@ def protocol_settings(config: CityExperimentConfig) -> dict[str, Any]:
     attention = model.config_attention
     if attention is None:
         raise ValueError("City-Networks requires an attention configuration.")
-    return {
+    settings: dict[str, Any] = {
         "num_epochs": config.num_epochs,
         "validation_every_epochs": config.validation_every_epochs,
         "patience": config.patience,
@@ -228,6 +246,18 @@ def protocol_settings(config: CityExperimentConfig) -> dict[str, Any]:
         "use_gcn": config.use_gcn,
         "random_walk_pe_steps": RANDOM_WALK_STEPS if config.random_walk_pe else 0,
     }
+    if config.backbone == "graphgps":
+        settings.update(
+            backbone=config.backbone,
+            feed_forward_size=2 * model.hidden_size,
+            hidden_activation="relu",
+            trunk_dropout=config.graphgps_dropout,
+            learning_rate_schedule="constant",
+            offload_saved_tensors=config.offload_saved_tensors,
+            validation_at_first_step=True,
+            evaluate_test=config.evaluate_test or config.phase in ("comparison", "smoke"),
+        )
+    return settings
 
 
 def _synchronize(device: torch.device) -> None:
@@ -244,6 +274,25 @@ def _write_history(history: IO[str], row: dict[str, int | float]) -> None:
     history.flush()
 
 
+def _build_model(config: CityExperimentConfig, *, in_channels: int) -> CityNodeModel:
+    """Construct the selected node classifier with the dataset's input feature width."""
+    if config.backbone == "graphgps":
+        return CityGraphGPS(
+            config=config.reformer_config,
+            method=config.method,
+            in_channels=in_channels,
+            num_classes=CLASSES,
+            dropout=config.graphgps_dropout,
+        )
+    return NodeReformer(
+        config=config.reformer_config,
+        in_channels=in_channels,
+        num_classes=CLASSES,
+        use_batch_norm=config.use_batch_norm,
+        use_gcn=config.use_gcn,
+    )
+
+
 def _fit(
     *,
     graph: CityGraph,
@@ -255,16 +304,15 @@ def _fit(
 ) -> dict[str, Any]:
     data = model_input(graph, device=device)
     train, val, test = split_targets(graph, device=device)
-    model = NodeReformer(
-        config=config.reformer_config,
-        in_channels=graph.features.shape[1],
-        num_classes=CLASSES,
-        use_batch_norm=config.use_batch_norm,
-        use_gcn=config.use_gcn,
-    ).to(device)
+    model = _build_model(config, in_channels=graph.features.shape[1]).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
-    scheduler = get_cosine_schedule_with_warmup(
-        optimizer, int(config.num_epochs * config.warmup_steps_fraction), config.num_epochs
+    graphgps = config.backbone == "graphgps"
+    scheduler = (
+        None
+        if graphgps
+        else get_cosine_schedule_with_warmup(
+            optimizer, int(config.num_epochs * config.warmup_steps_fraction), config.num_epochs
+        )
     )
     validation = ValidationProgress(
         metric="accuracy",
@@ -272,6 +320,7 @@ def _fit(
         patience_delta=config.patience_delta,
         patience_min_epochs=resolve_patience_min_epochs(config),
         patience_epochs=config.patience_epochs,
+        reset_patience_on_ties=not graphgps,
     )
     validation.best_metric = float("-inf")  # A first validation of exactly zero still selects a checkpoint.
     step_times: list[float] = []
@@ -288,7 +337,7 @@ def _fit(
             global_step=epoch - 1,
         )
         tensorboard_logs["global_step"] = epoch - 1
-        learning_rate = scheduler.get_last_lr()[0]
+        learning_rate = config.learning_rate if scheduler is None else scheduler.get_last_lr()[0]
         _synchronize(device)
         start = time.perf_counter()
         training, routing_loss, total_loss = train_step(
@@ -299,6 +348,7 @@ def _fit(
             scheduler=scheduler,
             grad_clip_norm=config.grad_clip_norm,
             record_diagnostics=diagnostic_step,
+            offload_saved_tensors=config.offload_saved_tensors,
         )
         _synchronize(device)
         step_times.append(time.perf_counter() - start)
@@ -329,6 +379,7 @@ def _fit(
         should_validate = (
             epoch % config.validation_every_epochs == 0
             or epoch == config.num_epochs
+            or (graphgps and epoch == 1)
             or validation.epoch_patience_due(epoch=epoch)
         )
         if not should_validate:
@@ -383,7 +434,7 @@ def _fit(
     optimizer.zero_grad(set_to_none=True)
     del scheduler, optimizer
     restore_best_checkpoint(model=model, checkpoint_path=checkpoint_path)
-    if config.phase in ("comparison", "smoke"):
+    if config.evaluate_test or config.phase in ("comparison", "smoke"):
         status["stage"] = "test"
         tested = evaluate(model, data, test)
         status.update(test_acc=tested.accuracy, test_loss=tested.loss)
@@ -413,6 +464,8 @@ def _fit(
         validation_passes=len(validation_times),
         gpu_memory_peak_allocated_max_mib=_peak_mib(device),
     )
+    if graphgps:
+        status["train_seconds_per_step_median"] = statistics.median(step_times)
     return status
 
 

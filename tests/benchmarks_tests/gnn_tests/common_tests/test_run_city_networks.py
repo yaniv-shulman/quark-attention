@@ -179,6 +179,14 @@ def test_controller_interval_and_checkpoint_state(tmp_path: Path) -> None:
         ["--config", "city_networks_lsh", "--quark-routing-loss-weight", "0.05"],
         ["--quark-routing-loss-weight", "nan"],
         ["--quark-routing-loss-weight", "-1"],
+        ["--backbone", "graphgps", "--config", "city_networks_dense"],
+        ["--offload-saved-tensors"],
+        ["--backbone", "graphgps", "--graphgps-width", "0"],
+        ["--backbone", "graphgps", "--random-walk-pe"],
+        ["--backbone", "graphgps", "--warmup-steps-fraction", "0"],
+        ["--quark-fixed-uniformity-weight", "1", "--quark-target-utilization", "0.1"],
+        ["--quark-num-bits", "31"],
+        ["--config", "city_networks_lsh", "--lsh-bucket-factors", "15", "16"],
     ),
 )
 def test_runner_rejects_incompatible_settings(args: list[str]) -> None:
@@ -186,6 +194,86 @@ def test_runner_rejects_incompatible_settings(args: list[str]) -> None:
     with pytest.raises(SystemExit) as error:
         runner.get_experiment_config(args)
     assert error.value.code == 2
+
+
+def test_graphgps_defaults_match_released_paris_settings() -> None:
+    """Keep the released model and optimizer settings distinct from pilot overrides."""
+    config = runner.get_experiment_config(["--backbone", "graphgps"])
+    settings = training.protocol_settings(config)
+    assert config.method == "quark" and config.seed == 0 and config.patience is None
+    assert config.num_epochs == 20_000 and config.validation_every_epochs == 100
+    assert settings["hidden_size"] == 32 and settings["feed_forward_size"] == 64
+    assert settings["num_layers"] == 16 and settings["num_heads"] == 1
+    assert settings["use_gcn"] and settings["use_batch_norm"] and settings["random_walk_pe_steps"] == 0
+    assert settings["trunk_dropout"] == 0.2
+    assert settings["learning_rate"] == 0.0005 and settings["weight_decay"] == 1e-5
+    assert settings["learning_rate_schedule"] == "constant" and settings["grad_clip_norm"] is None
+
+
+@pytest.mark.parametrize(("method", "padded_nodes"), [("performer", 67), ("quark", 128), ("lsh", 128)])
+def test_graphgps_cli_persists_metrics_checkpoint_and_tensorboard(
+    tmp_path: Path, method: str, padded_nodes: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise real CLI entry points on CPU and inspect their persisted results and TensorBoard events."""
+    arguments = [
+        "--backbone",
+        "graphgps",
+        "--config",
+        f"city_networks_{method}",
+        "--phase",
+        "smoke",
+        "--num-epochs",
+        "3",
+        "--validate-every-epochs",
+        "5",
+        "--tensorboard-log-steps",
+        "2",
+        "--disable-tqdm",
+        "--experiments-dir",
+        str(tmp_path),
+        "--unique-postfix",
+        "smoke",
+    ]
+    if method == "quark":
+        arguments.extend(["--quark-fixed-uniformity-weight", "2.0", "--quark-routing-loss-weight", "0.002"])
+    if method == "lsh":
+        arguments.extend(["--lsh-bucket-factors", "32", "32"])
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[4] / "src"))
+    subprocess.run([sys.executable, "-m", runner.__name__, *arguments], check=True)
+
+    run = tmp_path / f"city_networks_synthetic_graphgps_{method}_smoke" / "run_01"
+    result = json.loads((run / "run_result.json").read_text())
+    config = json.loads((run / "effective_config.json").read_text())
+    assert result["protocol"]["backbone"] == config["backbone"] == "graphgps"
+    assert result["phase"] == "smoke" and result["optimizer_steps"] == 3
+    assert result["context_nodes"] == 67 and result["padded_context_nodes"] == padded_nodes
+    assert result["validation_passes"] == 2 and 0 <= result["test_acc"] <= 1
+    checkpoint_path = run / "best_model_checkpoint.pt"
+    checkpoint = torch.load(checkpoint_path, weights_only=True)
+    assert checkpoint["metadata"]["global_step"] == result["best_global_step"]
+    best = runner.get_experiment_config(arguments)
+    runner.set_context_length(config=best, nodes=67)
+    restored = training._build_model(best, in_channels=FEATURES)
+    training.restore_best_checkpoint(model=restored, checkpoint_path=checkpoint_path)
+    graph = synthetic_city_graph()
+    device = torch.device("cpu")
+    _, _, test = training.split_targets(graph, device=device)
+    # LSH test accuracy depends on the RNG state after training.
+    if method != "lsh":
+        assert (
+            training.evaluate(restored, training.model_input(graph, device=device), test).accuracy == result["test_acc"]
+        )
+    events = EventAccumulator(str(run / "tensorboard_logs")).Reload()
+    assert [point.step for point in events.Scalars("train/epoch/loss")] == [1, 2, 3]
+    assert all(point.value == pytest.approx(5e-4) for point in events.Scalars("train/epoch/lr"))
+    assert [point.step for point in events.Scalars("validate/epoch/acc")] == [1, 3]
+    if method == "quark":
+        assert events.Scalars("train/epoch/loss_attention_bucket_routing")[0].value > 0
+        tags = events.Tags()
+        bucket = "train/step/bucket_attention/layer_0/"
+        assert bucket + "bucket_ids" in tags["histograms"]
+        assert bucket + "same_bucket_attention_mass_lift" in tags["scalars"]
+        assert [point.step for point in events.Histograms(bucket + "hard_one_fraction_per_head_bit")] == [1]
 
 
 @pytest.mark.parametrize(("diagnostic_interval", "random_walk_steps", "use_gcn"), [(0, 0, True), (1, 16, False)])

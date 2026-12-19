@@ -95,7 +95,8 @@ class ValidationProgress:
     """Track the best validation check and the consecutive patience count.
 
     Accuracy selects every strict improvement and resets patience for scores
-    within tolerance below the best. Normalized MAE selects decreases larger
+    within tolerance below the best. A tied accuracy can either reset or count
+    against patience. Normalized MAE selects decreases larger
     than the tolerance and counts every other check after the initial epochs.
     Epoch-based patience instead measures elapsed training since the best check.
     """
@@ -105,6 +106,7 @@ class ValidationProgress:
     patience_delta: float
     patience_min_epochs: int
     patience_epochs: int | None = None
+    reset_patience_on_ties: bool = True
     best_metric: float = field(init=False)
     best_epoch: int | None = field(init=False, default=None)
     best_global_step: int | None = field(init=False, default=None)
@@ -151,7 +153,9 @@ class ValidationProgress:
         self.last_global_step = global_step
         if self.metric == "accuracy":
             is_best = value > self.best_metric
-            within_tolerance = self.best_metric - value <= self.patience_delta
+            within_tolerance = self.best_metric - value <= self.patience_delta and (
+                self.reset_patience_on_ties or value != self.best_metric
+            )
         else:
             is_best = value + self.patience_delta < self.best_metric
             within_tolerance = False

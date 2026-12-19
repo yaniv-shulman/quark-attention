@@ -121,3 +121,14 @@ def test_epoch_patience_counts_from_strict_improvement() -> None:
     assert not progress.epoch_patience_due(epoch=124)
     assert progress.record(value=0.205, epoch=125, global_step=125, kind="epoch").should_stop
     assert progress.best_epoch == 75
+
+
+def test_accuracy_ties_can_count_against_check_patience() -> None:
+    """Count validation checks while preserving the first checkpoint at a tied accuracy."""
+    progress = ValidationProgress(
+        metric="accuracy", patience=2, patience_delta=0, patience_min_epochs=0, reset_patience_on_ties=False
+    )
+    assert progress.record(value=0.5, epoch=1, global_step=1, kind="epoch").is_best
+    assert not progress.record(value=0.5, epoch=100, global_step=100, kind="epoch").should_stop
+    assert progress.record(value=0.5, epoch=200, global_step=200, kind="epoch").should_stop
+    assert progress.best_global_step == 1

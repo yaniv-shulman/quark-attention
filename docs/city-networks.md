@@ -151,3 +151,47 @@ Transformer, use `--method linear_transformer` and omit `--quark-routing-loss-we
 Add `--no-gcn` and use a separate run-set name to test whether the same random-walk features can replace
 graph convolution. The input projection feeds GELU directly, with the shared weights initialized identically
 for a given seed. The GCN stays enabled by default.
+
+## Paris GraphGPS attention ablation
+
+The tracked runner provides a GraphGPS backbone with parallel GCN and global-attention branches. Each branch
+has a residual connection and batch normalization. Their outputs are added before a residual two-layer ReLU
+feed-forward block and a final batch normalization. The attention swap keeps the same seeded GCN, feed-forward,
+normalization, classification, and attention output-projection parameters. The six methods use the same
+attention implementations as the published QuARK benchmarks.
+[GraphGPS paper](https://arxiv.org/abs/2205.12454), [City-Networks benchmark](https://github.com/LeonResearch/City-Networks)
+
+With `--backbone graphgps`, the defaults follow the released Paris YAML. The model uses 16 layers, width 32,
+one head, branch dropout 0.2, and the 37 released augmented features. AdamW uses a constant learning rate of
+0.0005, weight decay of 0.00001, and FP32. Each full-graph pass gives one optimizer step. The default budget is
+20,000 steps, with validation at step 1, every 100 steps, and at the requested final step. Set `--patience`
+to count validation checks without a strict accuracy improvement. Use `--evaluate-test` to score the held-out
+test split once after restoring the validation-selected checkpoint.
+
+Run a short synthetic check with the same TensorBoard writer used for the other benchmarks.
+
+```bash
+poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
+  --backbone graphgps --phase smoke --config city_networks_quark \
+  --num-epochs 2 --tensorboard-log-steps 1 --unique-postfix graphgps-smoke
+```
+
+To reproduce the attached shared-router pilot settings, use width 128 and seed 0. The QuARK objective
+has coefficient 0.00213333312 and uses fixed uniformity weight $\lambda_{\mathrm{U}}=2.0$, ten routing bits
+per head, and global chunk summaries. Optional CPU offloading of tensors saved for backward is included
+below to match the pilot. GPU peak allocation alone omits the offloaded host memory.
+
+```bash
+poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
+  --backbone graphgps --city paris --phase diagnostics --config city_networks_quark \
+  --graphgps-width 128 --seed 0 --num-epochs 10000 --patience 25 \
+  --quark-num-bits 10 --quark-fixed-uniformity-weight 2.0 --quark-routing-loss-weight 0.00213333312 \
+  --offload-saved-tensors --tensorboard-log-steps 100 --evaluate-test --unique-postfix shared-10bit
+```
+
+Use `--config city_networks_lsh --lsh-bucket-factors 32 32` for a 1,024-bucket LSH comparison.
+Omit the QuARK overrides when switching methods. For timing comparisons, use
+the same offload policy and disable step diagnostics across methods. Epoch-level TensorBoard training and
+validation metrics are still logged. Standard run outputs include the effective configuration, split masks,
+history, validation-selected checkpoint, and run result. The GraphGPS runner loads City-Networks through PyG
+and requires no checkout of the authors' repository.
