@@ -33,13 +33,25 @@ def test_openabc_d_diagnostic_seed_only_excluded_from_timing(tmp_path: Path) -> 
     assert result["test_delay_mae"] == {"min": 52, "median": 53, "max": 54}
 
 
-def _write_city_run(tmp_path: Path, *, seed: int, **overrides: object) -> None:
+def _write_city_run(
+    tmp_path: Path,
+    *,
+    seed: int,
+    attention_overrides: dict[str, Any] | None = None,
+    revision: str = "original",
+    **overrides: object,
+) -> Path:
     """Write a synthetic record with the standard City-Networks result schema.
 
     Args:
         tmp_path: Temporary root for the run group.
         seed: Training seed stored in the result.
+        attention_overrides: Fields to replace in the per-run attention configuration.
+        revision: Source revision recorded for the run.
         **overrides: Result fields to replace in the fixture.
+
+    Returns:
+        Directory containing the per-run result and configuration.
     """
     method = overrides.get("method", "quark")
     folder = tmp_path / f"city_networks_paris_{method}" / f"run_{seed}"
@@ -68,6 +80,28 @@ def _write_city_run(tmp_path: Path, *, seed: int, **overrides: object) -> None:
     }
     result.update(overrides)
     (folder / "run_result.json").write_text(json.dumps(result))
+    attention: dict[str, Any] = {"attn_head_size": 64, "isab_num_inducing_points": 32}
+    if method in ("lsh", "quark"):
+        attention["config_bucket_attention"] = {
+            "config_lsh_attention": {"num_hashes": 1, "num_buckets": [64, 64]} if method == "lsh" else None,
+            "config_quark_attention": {"num_bits": 10, "attention_bucket_uniformity_weight": 2.0}
+            if method == "quark"
+            else None,
+        }
+    if attention_overrides is not None:
+        attention.update(attention_overrides)
+
+    config = {
+        "method": method,
+        "run_seed": seed,
+        "run_id": seed - 51,
+        "config_file": f"/checkout-{seed}/config.py",
+        "git_commit_sha": revision,
+        "dataset_version": "1.0",
+        "graphgps_config": {"config_attention": attention},
+    }
+    (folder / "effective_config.json").write_text(json.dumps(config))
+    return folder
 
 
 def test_city_summary_keeps_exact_seed_scores_and_timing(tmp_path: Path) -> None:
@@ -123,3 +157,71 @@ def test_graphgps_summary_compares_same_graph_with_method_specific_padding(tmp_p
     _write_city_run(tmp_path, seed=54, padded_context_nodes=114127, protocol=protocol)
     with pytest.raises(ValueError, match="inconsistent GraphGPS padding"):
         summarize(tmp_path, suite="city-networks-paris", labels=("performer", "quark"))
+
+
+@pytest.mark.parametrize(
+    ("method", "setting", "value"),
+    (
+        ("isab", "isab_num_inducing_points", 64),
+        ("lsh", "config_bucket_attention.config_lsh_attention.num_hashes", 2),
+        ("lsh", "config_bucket_attention.config_lsh_attention.num_buckets", [32, 32]),
+        ("quark", "config_bucket_attention.config_quark_attention.attention_bucket_uniformity_weight", 1.0),
+        ("performer", "performer_num_random_features", 256),
+    ),
+)
+def test_city_summary_rejects_mixed_effective_attention_configs(
+    tmp_path: Path, method: str, setting: str, value: object
+) -> None:
+    """Reject mixed settings even when the shared result protocol agrees."""
+    for seed in (52, 53, 54):
+        folder = _write_city_run(tmp_path, seed=seed, method=method)
+
+    config_path = folder / "effective_config.json"
+    config = json.loads(config_path.read_text())
+    attention = config["graphgps_config"]["config_attention"]
+    keys = setting.split(".")
+    for key in keys[:-1]:
+        attention = attention[key]
+    attention[keys[-1]] = value
+    config_path.write_text(json.dumps(config))
+
+    with pytest.raises(ValueError, match=rf"{method} seeds 52 and 54.*{keys[-1]}"):
+        summarize(tmp_path, suite="city-networks-paris", labels=(method,))
+
+
+def test_city_summary_rejects_mixed_parameter_counts(tmp_path: Path) -> None:
+    """Reject different model sizes even when all saved settings match."""
+    for seed in (52, 53, 54):
+        _write_city_run(tmp_path, seed=seed, model_parameters=1100 if seed == 54 else 1000)
+
+    with pytest.raises(ValueError, match=r"quark seeds 52 and 54.*model_parameters \(1000 vs 1100\)"):
+        summarize(tmp_path, suite="city-networks-paris", labels=("quark",))
+
+
+def test_city_summary_reports_revisions_and_accepts_equivalent_older_fields(tmp_path: Path) -> None:
+    """Treat revisions as provenance and normalize equivalent recorded defaults."""
+    protocol = {"backbone": "graphgps", "chunk_length": 64, "num_epochs": 10_000, "warmup_steps_fraction": 0.01}
+    for seed in (52, 53, 54):
+        _write_city_run(
+            tmp_path,
+            seed=seed,
+            method="performer",
+            padded_context_nodes=114127,
+            revision="updated" if seed == 54 else "original",
+            attention_overrides={"performer_num_random_features": 266} if seed == 54 else None,
+            protocol={**protocol, "warmup_steps": 100} if seed == 54 else protocol,
+        )
+
+    with pytest.warns(UserWarning, match=r"different source revisions.*52=original.*54=updated"):
+        row = summarize(tmp_path, suite="city-networks-paris", labels=("performer",))["performer"]
+    assert row["git_commit_shas"] == {"52": "original", "53": "original", "54": "updated"}
+
+
+def test_city_summary_requires_per_run_metadata(tmp_path: Path) -> None:
+    """Reject missing seed provenance even if a series configuration exists."""
+    for seed in (52, 53, 54):
+        folder = _write_city_run(tmp_path, seed=seed)
+    config_path = folder / "effective_config.json"
+    config_path.rename(folder.parent / config_path.name)
+    with pytest.raises(ValueError, match=r"quark seed 54 requires its original per-run effective configuration"):
+        summarize(tmp_path, suite="city-networks-paris", labels=("quark",))

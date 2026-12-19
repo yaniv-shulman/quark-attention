@@ -18,6 +18,7 @@ from quark_attention.benchmarks.gnn.common import run_city_networks as training
 from quark_attention.benchmarks.gnn.common.train import get_cosine_schedule_with_warmup
 from quark_attention.benchmarks.gnn.models.products_custom_reformer import NodeReformer
 from quark_attention.benchmarks.gnn.run_scripts import run_city_networks_exp as runner
+from quark_attention.models.transformer.custom_reformer.lsh_attention import LSHSelfAttention
 from quark_attention.utils.gnn_common import clone_state_dict_to_cpu
 
 METHODS = ("quark", "lsh", "performer", "linear_transformer", "efficient_attention", "isab")
@@ -183,15 +184,23 @@ def test_controller_interval_and_checkpoint_state(tmp_path: Path) -> None:
         ["--backbone", "products", "--offload-saved-tensors"],
         ["--graphgps-width", "32"],
         ["--backbone", "graphgps", "--random-walk-pe"],
-        ["--backbone", "graphgps", "--warmup-steps-fraction", "0.01"],
+        ["--backbone", "graphgps", "--warmup-steps-fraction", "-0.01"],
         ["--phase", "comparison", "--num-epochs", "9999"],
         ["--phase", "comparison", "--num-epochs", "10001"],
         ["--phase", "comparison", "--patience", "25"],
         ["--phase", "comparison", "--patience-epochs", "2500"],
         ["--phase", "comparison", "--warmup-steps-fraction", "0"],
+        ["--phase", "comparison", "--warmup-steps", "99"],
+        ["--phase", "smoke", "--num-epochs", "5", "--warmup-steps", "6"],
+        ["--warmup-steps", "-1"],
+        ["--warmup-steps", "100", "--warmup-steps-fraction", "0.01"],
         ["--quark-fixed-uniformity-weight", "1", "--quark-target-utilization", "0.1"],
         ["--quark-num-bits", "31"],
         ["--config", "city_networks_lsh", "--lsh-bucket-factors", "15", "16"],
+        ["--lsh-num-hashes", "2"],
+        ["--config", "city_networks_lsh", "--lsh-num-hashes", "0"],
+        ["--config", "city_networks_lsh", "--lsh-num-hashes", "-1"],
+        ["--config", "city_networks_lsh", "--lsh-num-hashes", "2.5"],
         ["--isab-num-inducing-points", "64"],
         ["--config", "city_networks_isab", "--isab-num-inducing-points", "0"],
     ),
@@ -259,7 +268,7 @@ def test_graphgps_cli_persists_metrics_checkpoint_and_tensorboard(
         "smoke",
     ]
     if method == "lsh":
-        arguments.extend(["--lsh-bucket-factors", "32", "32"])
+        arguments.extend(["--lsh-bucket-factors", "32", "32", "--lsh-num-hashes", "2", "--warmup-steps", "2"])
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[4] / "src"))
     subprocess.run([sys.executable, "-m", runner.__name__, *arguments], check=True)
 
@@ -282,13 +291,21 @@ def test_graphgps_cli_persists_metrics_checkpoint_and_tensorboard(
     device = torch.device("cpu")
     _, _, test = training.split_targets(graph, device=device)
     # LSH test accuracy depends on the RNG state after training.
-    if method != "lsh":
+    if method == "lsh":
+        bucket = config["graphgps_config"]["config_attention"]["config_bucket_attention"]["config_lsh_attention"]
+        assert bucket == {"num_buckets": [32, 32], "num_hashes": 2}
+        assert config["warmup_steps"] == result["protocol"]["warmup_steps"] == 2
+        layers = [layer for layer in restored.modules() if isinstance(layer, LSHSelfAttention)]
+        assert len(layers) == 16 and all(layer.num_hashes == 2 for layer in layers)
+        assert 0 <= training.evaluate(restored, training.model_input(graph, device=device), test).accuracy <= 1
+    else:
         assert (
             training.evaluate(restored, training.model_input(graph, device=device), test).accuracy == result["test_acc"]
         )
     events = EventAccumulator(str(run / "tensorboard_logs")).Reload()
     assert [point.step for point in events.Scalars("train/epoch/loss")] == [1, 2, 3]
-    assert all(point.value == pytest.approx(5e-4) for point in events.Scalars("train/epoch/lr"))
+    rates = [point.value for point in events.Scalars("train/epoch/lr")]
+    assert rates == pytest.approx([2.5e-4 if method == "lsh" else 5e-4, 5e-4, 5e-4])
     assert [point.step for point in events.Scalars("validate/epoch/acc")] == [1, 3]
     if method == "quark":
         assert events.Scalars("train/epoch/loss_attention_bucket_routing")[0].value > 0
@@ -297,6 +314,45 @@ def test_graphgps_cli_persists_metrics_checkpoint_and_tensorboard(
         assert bucket + "bucket_ids" in tags["histograms"]
         assert bucket + "same_bucket_attention_mass_lift" in tags["scalars"]
         assert [point.step for point in events.Histograms(bucket + "hard_one_fraction_per_head_bit")] == [1]
+
+
+def test_repeated_city_cli_preserves_all_existing_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject reuse of a completed output identifier before changing metadata or logs."""
+    command = [
+        sys.executable,
+        "-m",
+        runner.__name__,
+        "--phase",
+        "smoke",
+        "--config",
+        "city_networks_linear_transformer",
+        "--num-epochs",
+        "1",
+        "--experiments-dir",
+        str(tmp_path),
+        "--unique-postfix",
+        "repeat",
+        "--disable-tqdm",
+    ]
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[4] / "src"))
+    subprocess.run(command, check=True, capture_output=True, text=True)
+    series = tmp_path / "city_networks_synthetic_graphgps_linear_transformer_repeat"
+
+    def snapshot() -> dict[Path, tuple[int, bytes]]:
+        """Capture content and modification times of the completed output files."""
+        return {
+            path.relative_to(series): (path.stat().st_mtime_ns, path.read_bytes())
+            for path in series.rglob("*")
+            if path.is_file()
+        }
+
+    original = snapshot()
+    assert Path("run_01/run_result.json") in original
+    assert Path("effective_config.json") in original
+    repeated = subprocess.run([*command, "--learning-rate", "0.0002"], capture_output=True, text=True, check=False)
+    assert repeated.returncode != 0
+    assert "Experiment directory is already in use" in repeated.stderr
+    assert snapshot() == original
 
 
 @pytest.mark.parametrize(("diagnostic_interval", "random_walk_steps", "use_gcn"), [(0, 0, True), (1, 16, False)])
@@ -385,8 +441,8 @@ def test_graphgps_comparison_warms_up_then_keeps_learning_rate_constant(tmp_path
             "--disable-tqdm",
         ]
     )
-    config.num_epochs = 6
-    config.warmup_steps_fraction = 0.5
+    assert config.num_warmup_steps == 100
+    config.num_epochs = 102
     config.reformer_config.attn_layers = config.reformer_config.attn_layers[:1]
     graph = synthetic_city_graph()
     runner.set_context_length(config=config, nodes=len(graph.labels))
@@ -402,11 +458,24 @@ def test_graphgps_comparison_warms_up_then_keeps_learning_rate_constant(tmp_path
 
     events = EventAccumulator(str(tmp_path / "tensorboard_logs")).Reload()
     rates = [point.value for point in events.Scalars("train/epoch/lr")]
-    assert rates == pytest.approx([config.learning_rate * scale for scale in (1 / 3, 2 / 3, 1, 1, 1, 1)])
-    assert result["optimizer_steps"] == 6 and result["best_epoch"] == 1
+    assert rates[:100] == pytest.approx([config.learning_rate * step / 100 for step in range(1, 101)])
+    assert rates[99:] == pytest.approx([config.learning_rate] * 3)
+    assert result["optimizer_steps"] == 102 and result["best_epoch"] == 1
     assert result["stopped_early"] is False
-    assert result["protocol"]["warmup_steps"] == 3
+    assert result["protocol"]["warmup_steps"] == 100
     assert result["protocol"]["learning_rate_schedule"] == "linear_warmup_then_constant"
+
+
+@pytest.mark.parametrize("phase", ("preliminary", "diagnostics"))
+def test_graphgps_tuning_supports_fixed_warmup_with_patience_and_test(phase: str) -> None:
+    """Preserve optional test evaluation and early stopping with an exact warmup count."""
+    args = ["--phase", phase, "--num-epochs", "1200", "--patience", "25", "--evaluate-test"]
+    config = runner.get_experiment_config([*args, "--warmup-steps", "100"])
+    settings = training.protocol_settings(config)
+    assert settings["warmup_steps"] == 100 and settings["warmup_steps_fraction"] == 100 / 1200
+    assert settings["learning_rate_schedule"] == "linear_warmup_then_constant"
+    assert settings["patience"] == 25 and settings["evaluate_test"] is True
+    assert runner.get_experiment_config(args).num_warmup_steps == 0
 
 
 def test_epoch_patience_stops_between_regular_validation_checks(tmp_path: Path, mocker: MockerFixture) -> None:

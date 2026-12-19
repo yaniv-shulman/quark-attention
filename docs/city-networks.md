@@ -71,7 +71,9 @@ pass `--quark-auto-uniformity` with the desired target and update interval. The 
 
 GraphGPS uses FP32 AdamW with a base learning rate of 0.0005, weight decay of 0.00001, and no gradient clipping.
 Each epoch processes one full graph and performs one optimizer update. Validation runs at step 1, every
-100 updates, and at the final update. Preliminary and diagnostic runs start at the base learning rate.
+100 updates, and at the final update. Preliminary and diagnostic runs start at the base learning rate by default.
+Add `--warmup-steps 100` to use the final comparison's linear ramp to the base rate. The count stays at 100
+with a shorter budget of at least 100 updates. Use `--warmup-steps-fraction` to scale warmup with the budget.
 Use `--patience` in these runs to stop after a specified number of validation checks without a strict
 accuracy improvement. To use the released Paris YAML's 20,000-update budget for a pilot, set `--num-epochs 20000`.
 GraphGPS on CUDA offloads tensors saved for backward to CPU by default, as in the pilots. GPU peak allocation
@@ -89,25 +91,47 @@ carry a setting into the three-seed comparison.
 | ISAB | Number of learned inducing points | Compare 32 and 64 after profiling both settings. |
 
 Keep the chunk neighborhood fixed and use the same number of hashes during training and evaluation.
-Profile full-Paris memory and runtime for two hashes before committing to the full training budget.
-The current LSH routing diagnostics cover one hash only. Set the ISAB count with `--isab-num-inducing-points`.
-Use the same backward tensor placement in both ISAB runs.
-
-Run the ISAB sweep with the shared settings from the archived seed-0 QuARK pilot with fixed uniformity
-weight 2.0. Use a 10,000-step cap, validate at step 1 and every 100 steps, and stop after 25 validation
-checks without a strict accuracy improvement. Offload tensors saved for backward to CPU and score the
-test split at the validation-selected checkpoint. Use the same protocol for the LSH sensitivity check.
+The one-hash path uses SDPA and supports routing diagnostics. Multiple hashes use the manual attention path.
+Profile each setting on the full graph with the final comparison's saved-tensor placement before tuning.
 
 ```bash
 source ./configure.sh
 export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+runner=(poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp)
+profile_dir="$QUA_OUT_DIR/experiments/city-networks/paris/profile/attention-$(date -u +%Y%m%dT%H%M%SZ)"
+profile=(--city paris --backbone graphgps --phase profile --device cuda --seed 0
+  --num-epochs 5 --validate-every-epochs 2 --disable-early-stopping --offload-saved-tensors
+  --disable-tensorboard --disable-tqdm --experiments-dir "$profile_dir")
+for hashes in 1 2; do
+  /usr/bin/time -f 'Peak host RSS (KiB) %M' "${runner[@]}" "${profile[@]}" \
+    --config city_networks_lsh --lsh-bucket-factors 64 64 --lsh-num-hashes "$hashes" \
+    --unique-postfix "hashes-$hashes"
+done
 for points in 32 64; do
-  poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
-    --city paris --config city_networks_isab --backbone graphgps --phase diagnostics --device cuda \
-    --seed 0 --num-experiments 1 --num-epochs 10000 --validate-every-epochs 100 \
-    --patience 25 --patience-delta 0 --patience-min-epochs 0 \
-    --isab-num-inducing-points "$points" --offload-saved-tensors \
-    --tensorboard-log-steps 100 --evaluate-test --unique-postfix "points-$points"
+  /usr/bin/time -f 'Peak host RSS (KiB) %M' "${runner[@]}" "${profile[@]}" \
+    --config city_networks_isab --isab-num-inducing-points "$points" --unique-postfix "points-$points"
+done
+```
+
+The tuning commands use the archived QuARK pilot's 10,000-step cap and patience of 25 validation checks.
+They use the final warmup, CPU offload, epoch-level TensorBoard logging, and test evaluation at the
+validation-selected checkpoint. Omit `--warmup-steps 100` to use the archived pilot's constant learning rate.
+
+```bash
+source ./configure.sh
+export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+runner=(poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp)
+tuning_dir="$QUA_OUT_DIR/experiments/city-networks/paris/preliminary/tuning-$(date -u +%Y%m%dT%H%M%SZ)"
+tune=(--city paris --backbone graphgps --phase preliminary --device cuda --seed 0
+  --num-epochs 10000 --validate-every-epochs 100 --patience 25 --warmup-steps 100
+  --offload-saved-tensors --tensorboard-log-steps 0 --evaluate-test --experiments-dir "$tuning_dir")
+for points in 32 64; do
+  "${runner[@]}" "${tune[@]}" --config city_networks_isab \
+    --isab-num-inducing-points "$points" --unique-postfix "points-$points"
+done
+for hashes in 1 2; do
+  "${runner[@]}" "${tune[@]}" --config city_networks_lsh \
+    --lsh-bucket-factors 64 64 --lsh-num-hashes "$hashes" --unique-postfix "hashes-$hashes"
 done
 ```
 
@@ -154,18 +178,35 @@ The final GraphGPS comparison uses the same protocol for all six attention metho
 Each run uses exactly 10,000 optimizer steps with early stopping disabled. The learning rate rises linearly
 to 0.0005 over the first 100 steps and stays at 0.0005 for the rest of the run. The best validation
 checkpoint is used for test evaluation. The run directory includes the city, phase, and run-set name.
+Run `bash experiments/reproduce.sh city-networks-paris --phase comparison` for the default attention settings.
+To aggregate after tuning, set `lsh_hashes` and `isab_points` to the selected values and use one run-set
+directory for all methods.
 
 ```bash
-RUN_SET_NAME=paris-comparison bash experiments/reproduce.sh city-networks-paris --phase comparison
-poetry run python experiments/summarize_results.py city-networks-paris \
-  "$QUA_OUT_DIR/experiments/city-networks/paris/comparison/paris-comparison"
+source ./configure.sh
+lsh_hashes=1
+isab_points=32
+run_set="$QUA_OUT_DIR/experiments/city-networks/paris/comparison/paris-$(date -u +%Y%m%dT%H%M%SZ)"
+for method in quark lsh performer linear_transformer efficient_attention isab; do
+  options=()
+  case "$method" in
+    lsh) options=(--lsh-bucket-factors 64 64 --lsh-num-hashes "$lsh_hashes") ;;
+    isab) options=(--isab-num-inducing-points "$isab_points") ;;
+  esac
+  poetry run python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
+    --city paris --config "city_networks_$method" --phase comparison --seed 52 --num-experiments 3 \
+    --experiments-dir "$run_set" --unique-postfix "$method" "${options[@]}"
+done
+poetry run python experiments/summarize_results.py city-networks-paris "$run_set"
 ```
 
-The summary requires the three prescribed seeds and ordinary comparison records with matching splits, context
-and protocol. It preserves seed-level scores and reports median, minimum and maximum accuracy, median training
+The summary requires the three prescribed seeds, matching shared protocols, and matching per-run model settings
+and parameter counts within each method. It reports different Git revisions for review when the settings agree.
+It preserves seed-level scores and reports median, minimum and maximum accuracy, median training
 and validation time, and maximum allocated memory. Training time is synchronized on CUDA and excludes validation
 and checkpoint writes. The runner saves per-epoch metrics and timings in `history.jsonl`, a validation-selected
 checkpoint, an effective configuration, and a `run_result.json`. CUDA OOM failures produce `failure.json`.
+Choose a new `--unique-postfix` or run-set directory for repeats to preserve existing artifacts.
 
 ## Earlier Products-style feature pilot
 

@@ -73,7 +73,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--random-walk-pe", action="store_true", help="Append 16 unweighted random-walk features.")
     parser.add_argument("--no-gcn", action="store_false", dest="use_gcn", help="Bypass graph convolution.")
     parser.add_argument("--learning-rate", type=float)
-    parser.add_argument("--warmup-steps-fraction", type=float)
+    warmup = parser.add_mutually_exclusive_group()
+    warmup.add_argument("--warmup-steps-fraction", type=float, help="Fraction of the optimizer budget used for warmup.")
+    warmup.add_argument("--warmup-steps", type=int, help="Exact number of GraphGPS optimizer updates used for warmup.")
     parser.add_argument("--validate-every-epochs", type=int)
     parser.add_argument("--patience-epochs", type=int, help="Stop after this many epochs without a new best.")
     parser.add_argument("--timing-warmup-steps", type=int)
@@ -98,6 +100,7 @@ def _parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--quark-routing-loss-weight", type=float, help="Weight of the full QuARK routing loss.")
     parser.add_argument("--lsh-bucket-factors", nargs="+", type=int, help="Override LSH bucket factorization.")
+    parser.add_argument("--lsh-num-hashes", type=int, help="Override the number of independent LSH hash rounds.")
     parser.add_argument("--isab-num-inducing-points", type=int, help="Override the number of learned inducing points.")
     parser.set_defaults(patience=None, patience_delta=None, patience_min_epoch_fraction=None)
     return parser
@@ -150,8 +153,8 @@ def _set_protocol_defaults(
     config.warmup_steps_fraction = (
         base.comparison_warmup_steps_fraction if args.phase == "comparison" else base.warmup_steps_fraction
     )
-    if args.warmup_steps_fraction not in (None, config.warmup_steps_fraction):
-        parser.error(f"The GraphGPS {args.phase} protocol uses a warmup fraction of {config.warmup_steps_fraction:g}.")
+    if args.phase == "comparison" and args.warmup_steps_fraction not in (None, config.warmup_steps_fraction):
+        parser.error(f"The GraphGPS comparison uses a warmup fraction of {config.warmup_steps_fraction:g}.")
 
 
 def _quark_overrides(config: CityExperimentConfig, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -247,29 +250,36 @@ def _quark_overrides(config: CityExperimentConfig, args: argparse.Namespace, par
         router.attention_bucket_uniformity_weight = initial_weight
 
 
-def _lsh_overrides(config: CityExperimentConfig, factors: list[int] | None, parser: argparse.ArgumentParser) -> None:
-    """Apply an explicit LSH bucket factorization to the run configuration.
+def _lsh_overrides(config: CityExperimentConfig, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Apply explicit LSH bucket and hash-round settings to the run configuration.
 
     Args:
         config: Resolved method configuration to update in place.
-        factors: Positive even factors whose product is the number of LSH buckets.
-            None keeps the method's configured factorization.
-        parser: Parser used to report invalid factors or an incompatible method.
+        args: Overrides for even bucket factors and a positive number of hash rounds.
+        parser: Parser used to report invalid or incompatible overrides.
 
     Raises:
-        SystemExit: If factors are supplied for a method without LSH or a factor is invalid.
+        SystemExit: If an override is invalid or applied to a method without LSH.
     """
-    if factors is None:
+    factors, hashes = args.lsh_bucket_factors, args.lsh_num_hashes
+    if factors is None and hashes is None:
         return
 
     attention = config.reformer_config.config_attention
     bucket = attention.config_bucket_attention if attention is not None else None
     lsh = bucket.config_lsh_attention if bucket is not None else None
 
-    if bucket is None or lsh is None or any(factor < 2 or factor % 2 != 0 for factor in factors):
-        parser.error("--lsh-bucket-factors requires LSH and positive even factors.")
+    if config.method != "lsh" or bucket is None or lsh is None:
+        parser.error("--lsh-bucket-factors and --lsh-num-hashes require LSH.")
 
-    bucket.config_lsh_attention = replace(lsh, num_buckets=factors)
+    try:
+        bucket.config_lsh_attention = replace(
+            lsh,
+            num_buckets=factors if factors is not None else lsh.num_buckets,
+            num_hashes=hashes if hashes is not None else lsh.num_hashes,
+        )
+    except ValueError as error:
+        parser.error(f"Invalid LSH settings: {error}")
 
 
 def _validate_options(config: CityExperimentConfig, parser: argparse.ArgumentParser) -> None:
@@ -423,7 +433,7 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
         config.experiments_dir = get_experiments_dir() / "city-networks" / city / config.phase
 
     _quark_overrides(config, args, parser)
-    _lsh_overrides(config, args.lsh_bucket_factors, parser)
+    _lsh_overrides(config, args, parser)
     if args.isab_num_inducing_points is not None:
         attention = config.reformer_config.config_attention
         if config.method != "isab" or attention is None or args.isab_num_inducing_points < 1:
@@ -431,6 +441,17 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
         attention.isab_num_inducing_points = args.isab_num_inducing_points
 
     _validate_options(config, parser)
+    config.num_warmup_steps = int(config.num_epochs * config.warmup_steps_fraction)
+    if args.warmup_steps is not None:
+        if config.backbone != "graphgps" or not 0 <= args.warmup_steps <= config.num_epochs:
+            parser.error("--warmup-steps requires GraphGPS and a count from zero to the planned number of updates.")
+
+        if config.phase == "comparison" and args.warmup_steps != config.num_warmup_steps:
+            parser.error(f"The GraphGPS comparison uses exactly {config.num_warmup_steps} warmup updates.")
+
+        config.num_warmup_steps = args.warmup_steps
+        config.warmup_steps_fraction = args.warmup_steps / config.num_epochs
+
     return config
 
 

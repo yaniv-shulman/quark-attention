@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import math
+import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from statistics import median
@@ -52,7 +54,7 @@ REGRESSION = (
 )
 
 
-def load_results(run_set: Path, label: str) -> list[dict[str, Any]]:
+def _load_results(run_set: Path, label: str) -> list[tuple[Path, dict[str, Any]]]:
     """
     Read saved seed results for one launcher label.
 
@@ -61,7 +63,7 @@ def load_results(run_set: Path, label: str) -> list[dict[str, Any]]:
         label: Run group suffix.
 
     Returns:
-        Saved results ordered by run path.
+        Result paths and their saved metrics, ordered by run path.
 
     Raises:
         ValueError: If the launcher label does not identify exactly one group.
@@ -72,14 +74,17 @@ def load_results(run_set: Path, label: str) -> list[dict[str, Any]]:
     if len(groups) != 1:
         raise ValueError(f"Expected one *_{label} directory in {run_set}, found {len(groups)}.")
 
-    return [json.loads(path.read_text()) for path in sorted(groups[0].glob("run_*/run_result.json"))]
+    return [(path, json.loads(path.read_text())) for path in sorted(groups[0].glob("run_*/run_result.json"))]
 
 
-def _city_protocol_signature(run: Mapping[str, object], *, city: str, label: str) -> tuple[object, ...]:
+def _city_protocol_signature(
+    run: Mapping[str, object], *, config: Mapping[str, Any], city: str, label: str
+) -> dict[str, object]:
     """Validate a City-Networks result and extract its shared comparison settings.
 
     Args:
         run: One seed's result loaded from a run-result JSON file.
+        config: The seed's effective configuration.
         city: Expected City-Networks graph name.
         label: Expected attention method for this run group.
 
@@ -92,6 +97,7 @@ def _city_protocol_signature(run: Mapping[str, object], *, city: str, label: str
         ValueError: If the run is not a comparable full-graph result, lacks provenance,
             or has inconsistent GraphGPS padding.
     """
+    identity = f"{label} seed {run.get('seed')}"
     if (
         run.get("dataset") != "city-networks"
         or run.get("city") != city
@@ -102,7 +108,7 @@ def _city_protocol_signature(run: Mapping[str, object], *, city: str, label: str
         or run.get("precision") != "fp32"
         or run.get("instrumented") is not False
     ):
-        raise ValueError(f"{label} must contain ordinary full-graph comparison runs for {city}.")
+        raise ValueError(f"{identity} must be an ordinary full-graph comparison run for {city}.")
 
     split = run.get("split_sha256")
     nodes = run.get("context_nodes")
@@ -110,22 +116,138 @@ def _city_protocol_signature(run: Mapping[str, object], *, city: str, label: str
     protocol = run.get("protocol")
 
     if split is None or not isinstance(protocol, dict):
-        raise ValueError(f"{label} lacks City-Networks split or protocol provenance.")
+        raise ValueError(f"{identity} lacks City-Networks split or protocol provenance.")
 
     if protocol.get("backbone") == "graphgps":
         chunk = protocol.get("chunk_length")
 
         if not isinstance(nodes, int) or nodes < 1 or not isinstance(chunk, int) or chunk < 1:
-            raise ValueError(f"{label} lacks GraphGPS context or chunk length.")
+            raise ValueError(f"{identity} lacks GraphGPS context or chunk length.")
 
         expected = nodes + (-nodes % chunk) if label in ("quark", "lsh") else nodes
 
         if padded != expected:
-            raise ValueError(f"{label} has inconsistent GraphGPS padding for its full-graph context.")
+            raise ValueError(f"{identity} has inconsistent GraphGPS padding for its full-graph context.")
         # GraphGPS gives every method the same nodes. Only chunked operators have internal padding.
         padded = None
 
-    return split, nodes, padded, protocol, run.get("device"), run.get("gpu")
+    protocol = protocol.copy()
+    if protocol.get("backbone") == "graphgps" and "warmup_steps" not in protocol and "num_epochs" in protocol:
+        # Older records stored the warmup fraction without the derived step count.
+        protocol["warmup_steps"] = int(protocol["num_epochs"] * protocol.get("warmup_steps_fraction", 0))
+
+    recorded_settings = {key: config[key] for key in protocol if key in config}
+    result_settings = {key: protocol[key] for key in recorded_settings}
+    if recorded_settings != result_settings:
+        differences = ", ".join(_setting_differences(result_settings, recorded_settings))
+        raise ValueError(
+            f"{identity} has different shared settings in run_result.json and effective_config.json: {differences}."
+        )
+
+    return {
+        "dataset_version": config.get("dataset_version"),
+        "split_sha256": split,
+        "context_nodes": nodes,
+        "padded_context_nodes": padded,
+        "protocol": protocol,
+        "device": run.get("device"),
+        "gpu": run.get("gpu"),
+    }
+
+
+def _city_effective_config(result_path: Path, *, label: str, seed: int) -> dict[str, Any]:
+    """Read and identify the per-seed configuration beside a result.
+
+    Args:
+        result_path: Path to one seed's result JSON.
+        label: Expected attention method.
+        seed: Expected training seed.
+
+    Returns:
+        The saved effective configuration for this seed.
+
+    Raises:
+        ValueError: If the configuration is missing, unreadable or for a different run.
+    """
+    path = result_path.with_name("effective_config.json")
+    try:
+        config = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise ValueError(
+            f"{label} seed {seed} requires its original per-run effective configuration at {path}."
+        ) from error
+
+    if not isinstance(config, dict) or (config.get("method", label) != label or config.get("run_seed", seed) != seed):
+        raise ValueError(f"{path} does not identify {label} seed {seed}.")
+
+    return config
+
+
+def _city_method_settings(config: Mapping[str, Any], *, label: str, seed: int, parameters: object) -> dict[str, object]:
+    """Extract model settings that must agree across seeds of one method.
+
+    Args:
+        config: Saved effective configuration for one seed.
+        label: Attention method being summarized.
+        seed: Training seed used in error messages.
+        parameters: Parameter count measured for this run.
+
+    Returns:
+        Model and attention settings and the measured parameter count.
+
+    Raises:
+        ValueError: If the per-run model settings or parameter count are missing.
+    """
+    model = config.get("graphgps_config", config.get("reformer_config"))
+    attention = model.get("config_attention") if isinstance(model, dict) else None
+    if not isinstance(attention, dict):
+        raise ValueError(f"{label} seed {seed} lacks a model attention configuration in effective_config.json.")
+
+    if type(parameters) is not int or parameters < 1:
+        raise ValueError(f"{label} seed {seed} lacks a positive model_parameters count in run_result.json.")
+
+    attention = attention.copy()
+    features = attention.pop("performer_num_random_features", None)
+    if label == "performer":
+        if features is None:
+            # Pre-override artifacts used this width-dependent default.
+            width = attention.get("attn_head_size")
+            if type(width) is not int or width < 1:
+                raise ValueError(
+                    f"{label} seed {seed} lacks the head width needed to resolve its random feature count."
+                )
+            features = max(1, int(width * math.log(width)))
+        attention["performer_num_random_features"] = features
+
+    return {"model": {**model, "config_attention": attention}, "model_parameters": parameters}
+
+
+def _setting_differences(before: Mapping[str, Any], after: Mapping[str, Any], prefix: str = "") -> list[str]:
+    """Name differing settings with their nested paths and recorded values.
+
+    Args:
+        before: Settings from the reference run.
+        after: Settings from the run being checked.
+        prefix: Path to the current nested mapping.
+
+    Returns:
+        One description per differing setting.
+    """
+    differences: list[str] = []
+    for key in sorted(before.keys() | after.keys()):
+        path = f"{prefix}{key}"
+        if key not in before or key not in after:
+            left = repr(before[key]) if key in before else "<missing>"
+            right = repr(after[key]) if key in after else "<missing>"
+            differences.append(f"{path} ({left} vs {right})")
+        elif before[key] != after[key]:
+            left, right = before[key], after[key]
+            if isinstance(left, dict) and isinstance(right, dict):
+                differences.extend(_setting_differences(left, right, prefix=f"{path}."))
+            else:
+                differences.append(f"{path} ({left!r} vs {right!r})")
+
+    return differences
 
 
 def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, dict[str, object]]:
@@ -149,15 +271,17 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
     train_metric = "train_seconds_per_100_steps" if regression else "train_epoch_time_avg_seconds"
     summary: dict[str, dict[str, object]] = {}
     city = CITY_SUITES.get(suite)
-    city_protocol: tuple[object, ...] | None = None
+    city_protocol: tuple[str, int, dict[str, object]] | None = None
+    revisions: dict[str, dict[str, str | None]] = {}
 
     for label in labels:
-        runs = load_results(run_set=run_set, label=label)
+        records = _load_results(run_set=run_set, label=label)
+        runs = [run for _, run in records]
         timed_runs = runs
 
         if regression and label == "quark":
             runs = [
-                *load_results(run_set=run_set, label="quark_seed52_diagnostics"),
+                *(run for _, run in _load_results(run_set=run_set, label="quark_seed52_diagnostics")),
                 *runs,
             ]
 
@@ -165,14 +289,37 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
             raise ValueError(f"{label} must contain exactly seeds 52, 53, and 54.")
 
         if city is not None:
-            for run in runs:
-                shared = _city_protocol_signature(run, city=city, label=label)
+            method_reference: tuple[int, dict[str, object]] | None = None
+            revisions[label] = {}
+            for path, run in records:
+                seed = run["seed"]
+                config = _city_effective_config(path, label=label, seed=seed)
+                shared = _city_protocol_signature(run, config=config, city=city, label=label)
+                method_settings = _city_method_settings(
+                    config, label=label, seed=seed, parameters=run.get("model_parameters")
+                )
+                revision = config.get("git_commit_sha")
+                revisions[label][str(seed)] = revision if isinstance(revision, str) and len(revision) > 0 else None
 
                 if city_protocol is None:
-                    city_protocol = shared
+                    city_protocol = (label, seed, shared)
+                reference_label, reference_seed, reference_settings = city_protocol
+                if shared != reference_settings:
+                    differing = ", ".join(_setting_differences(reference_settings, shared))
+                    raise ValueError(
+                        f"City-Networks results disagree for {reference_label} seed {reference_seed} and "
+                        f"{label} seed {seed}: {differing}. Aggregate runs with matching shared settings."
+                    )
 
-                if shared != city_protocol:
-                    raise ValueError("City-Networks results disagree on the split, context, device or shared protocol.")
+                if method_reference is None:
+                    method_reference = (seed, method_settings)
+                reference_seed, reference_settings = method_reference
+                if method_settings != reference_settings:
+                    differing = ", ".join(_setting_differences(reference_settings, method_settings))
+                    raise ValueError(
+                        f"{label} seeds {reference_seed} and {seed} have incompatible settings: {differing}. "
+                        "Select runs with matching effective model configurations and parameter counts."
+                    )
 
         row: dict[str, object] = {}
 
@@ -199,11 +346,23 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
         row["seeds"] = {str(int(run["seed"])): {metric: run[metric] for metric in task_metrics} for run in runs}
 
         if city is not None:
+            row["git_commit_shas"] = revisions[label]
             row["split_sha256"] = runs[0]["split_sha256"]
             row["context_nodes"] = runs[0]["context_nodes"]
             row["padded_context_nodes"] = runs[0]["padded_context_nodes"]
 
         summary[label] = row
+
+    if len({revision for seeds in revisions.values() for revision in seeds.values() if revision is not None}) > 1:
+        provenance = ", ".join(
+            f"{label} seed {seed}={revision if revision is not None else 'unknown'}"
+            for label, seeds in revisions.items()
+            for seed, revision in seeds.items()
+        )
+        warnings.warn(
+            f"City-Networks runs have different source revisions despite matching settings: {provenance}.",
+            stacklevel=2,
+        )
 
     return summary
 

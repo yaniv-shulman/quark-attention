@@ -59,6 +59,7 @@ class CityExperimentConfig(ExperimentConfig):
         learning_rate: Base AdamW learning rate. GraphGPS holds this rate after any warmup.
         weight_decay: AdamW weight decay coefficient.
         warmup_steps_fraction: Fraction of planned optimizer steps used for linear learning-rate warmup.
+        num_warmup_steps: Number of optimizer updates in the resolved learning-rate warmup.
         grad_clip_norm: Maximum global gradient L2 norm. None disables clipping.
         use_batch_norm: Whether the backbone uses batch normalization.
         use_gcn: Whether the backbone uses graph convolution.
@@ -81,6 +82,7 @@ class CityExperimentConfig(ExperimentConfig):
     learning_rate: float
     weight_decay: float
     warmup_steps_fraction: float
+    num_warmup_steps: int
     grad_clip_norm: float | None
     use_batch_norm: bool
     use_gcn: bool
@@ -313,13 +315,12 @@ def protocol_settings(config: CityExperimentConfig) -> dict[str, CityResultScala
     }
 
     if config.backbone == "graphgps":
-        warmup_steps = int(config.num_epochs * config.warmup_steps_fraction)
         settings.update(
             backbone=config.backbone,
             hidden_activation="relu",
             trunk_dropout=config.graphgps_dropout,
-            learning_rate_schedule="linear_warmup_then_constant" if warmup_steps > 0 else "constant",
-            warmup_steps=warmup_steps,
+            learning_rate_schedule="linear_warmup_then_constant" if config.num_warmup_steps > 0 else "constant",
+            warmup_steps=config.num_warmup_steps,
             offload_saved_tensors=config.offload_saved_tensors,
             validation_at_first_step=True,
             evaluate_test=config.evaluate_test or config.phase in ("comparison", "smoke"),
@@ -421,7 +422,7 @@ def _fit(
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
     graphgps = config.backbone == "graphgps"
 
-    warmup_steps = int(config.num_epochs * config.warmup_steps_fraction)
+    warmup_steps = config.num_warmup_steps
     scheduler: LRScheduler | None = None
     if not graphgps:
         scheduler = get_cosine_schedule_with_warmup(optimizer, warmup_steps, config.num_epochs)
