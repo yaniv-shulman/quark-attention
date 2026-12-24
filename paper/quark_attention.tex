@@ -2,6 +2,7 @@
 
 \usepackage{amsmath,amssymb,mathtools}
 \usepackage{booktabs,multirow,array,tabularx}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
 \usepackage{graphicx}
 \usepackage{placeins}
 \graphicspath{{graphics/}{paper/graphics/}}
@@ -573,7 +574,7 @@ OGBN-Products & Node classification & Accuracy $\uparrow$ & 100-d text features 
 \subsection{Evaluation setup}
 \label{sec:evaluation-setup}
 
-Within each benchmark, all methods are trained from scratch using the same input features, backbone, task head, and training protocol. The attention mechanism and its method-specific parameters are the controlled differences. The baselines are random-hash LSH/Reformer~\citep{kitaev2020reformer}, FAVOR+ Performer~\citep{choromanski2021rethinking}, deterministic ELU+1 Linear Transformer~\citep{katharopoulos2020transformers}, factorized Efficient Attention~\citep{shen2021efficient}, and ISAB~\citep{lee2019set}. Main benchmark tables report task metrics as median (min, max) over three seeds. Runtime is reported using the dataset-specific units indicated in each table. Peak memory is the largest allocated GPU memory across runs. In result tables, $\uparrow$ and $\downarrow$ mark metrics where higher or lower values are preferred. Unlabeled diagnostic quantities are descriptive rather than strictly ordered. Model dimensions, optimizer settings, batching, dataset-specific validation protocols, \quark{} routing settings, and diagnostic definitions are given in \cref{app:experimental-details}.
+Within each benchmark, all methods are trained from scratch using the same input features, backbone, task head, and training protocol. The attention mechanism and its method-specific parameters are the controlled differences. The baselines are random-hash LSH/Reformer~\citep{kitaev2020reformer}, FAVOR+ Performer~\citep{choromanski2021rethinking}, deterministic ELU+1 Linear Transformer~\citep{katharopoulos2020transformers}, factorized Efficient Attention~\citep{shen2021efficient}, and ISAB~\citep{lee2019set}. Main benchmark tables report median task metrics over three seeds. \Cref{fig:task-metric-ranges} shows the observed ranges, with exact endpoints in \cref{app:task-metric-ranges}. Runtime is reported using the dataset-specific units indicated in each table. Peak memory is the largest allocated GPU memory across runs. In result tables, $\uparrow$ and $\downarrow$ mark metrics where higher or lower values are preferred. Unlabeled diagnostic quantities are descriptive rather than strictly ordered. Model dimensions, optimizer settings, batching, dataset-specific validation protocols, \quark{} routing settings, and diagnostic definitions are given in \cref{app:experimental-details}.
 
 In graph learning, node-level permutation equivariance yields graph-level invariance when paired with an invariant readout. Given equivariant input representations, \quark{}'s learned routing assignments and collision kernel are compatible with permutation equivariance. However, within-bucket ordering can affect attention neighborhoods, so the current sorted-chunk \quark{} and Reformer-style hash-sorted backends do not guarantee this property. Permutation-equivariant sparse execution retaining \quark{}'s learned routing formulation is a possible future direction.
 
@@ -590,15 +591,15 @@ In graph learning, node-level permutation equivariance yields graph-level invari
 \toprule
 Method & Params (M) $\downarrow$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Train s/epoch $\downarrow$ & Val. s/pass $\downarrow$ & Peak alloc. GiB $\downarrow$ \\
 \midrule
-LSH / Reformer & 2.64 & 0.816 (0.804, 0.822) & 0.772 (0.769, 0.793) & 41.28 & 1.80 & 2.36 \\
-Performer & 3.16 & 0.808 (0.782, 0.828) & 0.775 (0.766, 0.776) & 74.08 & 3.34 & 3.07 \\
-Linear Transformer & 3.16 & 0.838 (0.826, 0.842) & 0.792 (0.789, 0.805) & 24.31 & 1.07 & 1.72 \\
-Efficient Attention & 3.16 & 0.852 (0.842, 0.866) & 0.813 (0.805, 0.841) & 21.02 & 0.86 & 1.28 \\
-ISAB & 7.94 & 0.836 (0.828, 0.852) & 0.812 (0.793, 0.816) & 22.46 & 0.66 & 1.35 \\
-\quark{} chunk summaries + controller & 3.30 & \textbf{0.890 (0.876, 0.896)} & \textbf{0.863 (0.841, 0.869)} & 54.66 & 1.57 & 2.50 \\
+LSH / Reformer & 2.64 & 0.816 & 0.772 & 41.28 & 1.80 & 2.36 \\
+Performer & 3.16 & 0.808 & 0.775 & 74.08 & 3.34 & 3.07 \\
+Linear Transformer & 3.16 & 0.838 & 0.792 & 24.31 & 1.07 & 1.72 \\
+Efficient Attention & 3.16 & 0.852 & 0.813 & 21.02 & 0.86 & 1.28 \\
+ISAB & 7.94 & 0.836 & 0.812 & 22.46 & 0.66 & 1.35 \\
+\quark{} (CS + UC) & 3.30 & \textbf{0.890} & \textbf{0.863} & 54.66 & 1.57 & 2.50 \\
 \bottomrule
 \end{tabular}}
-\caption{MalNetTiny graph-classification results. Accuracy is reported as median (min, max) over three seeds. Runtime columns report median training seconds per epoch and validation seconds per full pass. Peak allocated memory is the maximum across seeds.}
+\caption{MalNetTiny graph-classification results. CS denotes global chunk summaries and UC denotes the automatic uniformity controller. Accuracy is reported as the median over three seeds. Runtime columns report median training seconds per epoch and validation seconds per full pass. Peak allocated memory is the maximum across seeds.}
 \label{tab:malnet-main-results}
 \end{table}
 
@@ -610,27 +611,27 @@ OpenABC-D tests generalization to held-out designs whose graphs are larger than 
 \begin{table}[t]
 \centering
 \small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{lcccccccc}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X C{.075\linewidth} *{2}{C{.09\linewidth}} *{2}{C{.0875\linewidth}} C{.09\linewidth} C{.07\linewidth} C{.085\linewidth}@{}}
 \toprule
 Method & Params (M) $\downarrow$ & Val. norm. MAE $\downarrow$ & Test norm. MAE $\downarrow$ & Node MAE $\downarrow$ & Delay MAE $\downarrow$ & Train s/100 steps $\downarrow$ & Val. s/pass $\downarrow$ & Peak alloc. GiB $\downarrow$ \\
 \midrule
-LSH / Reformer & 2.67 & 0.327 (0.267, 0.468) & 1.312 (0.988, 1.526) & 31\,538 (27\,784, 38\,122) & 25\,833 (15\,810, 28\,777) & 85.5 & 428 & 7.70 \\
-Performer & 3.19 & 0.404 (0.367, 0.502) & 1.248 (1.221, 1.626) & 26\,097 (24\,169, 40\,464) & 29\,836 (27\,010, 30\,796) & 160.6 & 842 & 10.16 \\
-Linear Transformer & 3.19 & 0.397 (0.391, 0.458) & 1.491 (1.223, 1.552) & 32\,241 (25\,494, 36\,181) & 31\,604 (27\,621, 32\,610) & 51.5 & 276 & 5.60 \\
-Efficient Attention & 3.19 & 0.369 (0.300, 0.389) & 1.268 (0.914, 1.598) & 36\,726 (23\,024, 38\,723) & \textbf{19\,354 (17\,057, 31\,207)} & 52.0 & 255 & 4.14 \\
-ISAB & 7.98 & 0.420 (0.300, 0.487) & 1.201 (1.069, 1.519) & 27\,200 (26\,132, 39\,707) & 26\,148 (19\,719, 27\,041) & 90.4 & 216 & 3.56 \\
-\quark{} chunk summaries & 3.34 & \textbf{0.256 (0.243, 0.256)} & \textbf{1.064 (0.970, 1.260)} & \textbf{24\,450 (20\,004, 27\,416)} & 22\,080 (19\,302, 30\,081) & 101.4 & 381 & 8.17 \\
+LSH / Reformer & 2.67 & 0.327 & 1.312 & 31\,538 & 25\,833 & 85.5 & 428 & 7.70 \\
+Performer & 3.19 & 0.404 & 1.248 & 26\,097 & 29\,836 & 160.6 & 842 & 10.16 \\
+Linear Transformer & 3.19 & 0.397 & 1.491 & 32\,241 & 31\,604 & 51.5 & 276 & 5.60 \\
+Efficient Attention & 3.19 & 0.369 & 1.268 & 36\,726 & \textbf{19\,354} & 52.0 & 255 & 4.14 \\
+ISAB & 7.98 & 0.420 & 1.201 & 27\,200 & 26\,148 & 90.4 & 216 & 3.56 \\
+\quark{} (CS) & 3.34 & \textbf{0.256} & \textbf{1.064} & \textbf{24\,450} & 22\,080 & 101.4 & 381 & 8.17 \\
 \bottomrule
-\end{tabular}}
-\caption{OpenABC-D design-holdout graph-regression results. Lower is better for task-error columns. Normalized MAE is averaged across normalized node-count and delay targets. Task metrics are median (min, max) over three seeds. Training time is in seconds per 100 optimizer steps, excluding validation. Training times are medians over runs. Validation time is in seconds per full pass. Peak allocated memory is the maximum across seeds.}
+\end{tabularx}
+\caption{OpenABC-D design-holdout graph-regression results. CS denotes global chunk summaries. Lower is better for task-error columns. Normalized MAE is averaged across normalized node-count and delay targets. Task metrics are medians over three seeds. Training time is in seconds per 100 optimizer steps, excluding validation. Training times are medians over runs. Validation time is in seconds per full pass. Peak allocated memory is the maximum across seeds.}
 \label{tab:openabcd-main-results}
 \end{table}
 
 \subsection{OGBN-Products results}
 \label{sec:products-results}
 
-LSH gives the strongest validation and test accuracy on Products (\cref{tab:products-main-results}). \quark{} outperforms the tested linear, factorized, random-feature, and inducing-point alternatives, but does not improve on random hashing in this setting. The advantage of learned routing on the other two benchmarks is therefore not universal.
+LSH gives the strongest validation and test accuracy on Products (\cref{tab:products-main-results}). \quark{} outperforms the tested linear, factorized, random-feature, and inducing-point alternatives in median test accuracy, but does not improve on random hashing in this setting. The advantage of learned routing on the other two benchmarks is therefore not universal.
 
 \begin{table}[t]
 \centering
@@ -640,21 +641,22 @@ LSH gives the strongest validation and test accuracy on Products (\cref{tab:prod
 \toprule
 Method & Params (M) $\downarrow$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Train s/epoch $\downarrow$ & Val. s/pass $\downarrow$ & Peak alloc. GiB $\downarrow$ \\
 \midrule
-LSH / Reformer & 2.67 & \textbf{0.9079 (0.9075, 0.9082)} & \textbf{0.7482 (0.7467, 0.7488)} & 6\,397 & 348 & 8.82 \\
-Performer & 3.20 & 0.9008 (0.8996, 0.9014) & 0.7075 (0.7035, 0.7078) & 11\,690 & 621 & 11.64 \\
-Linear Transformer & 3.20 & 0.9075 (0.9070, 0.9078) & 0.7320 (0.7295, 0.7324) & 3\,844 & 192 & 5.15 \\
-Efficient Attention & 3.20 & 0.9059 (0.9049, 0.9064) & 0.7242 (0.7198, 0.7275) & 4\,629 & 249 & 4.49 \\
-ISAB & 7.95 & 0.9060 (0.9056, 0.9066) & 0.7252 (0.7233, 0.7281) & 8\,392 & 235 & 3.95 \\
-\quark{} chunk summaries + controller & 3.35 & 0.9065 (0.9062, 0.9066) & 0.7407 (0.7388, 0.7421) & 8\,233 & 299 & 9.47 \\
+LSH / Reformer & 2.67 & \textbf{0.9079} & \textbf{0.7482} & 6\,397 & 348 & 8.82 \\
+Performer & 3.20 & 0.9008 & 0.7075 & 11\,690 & 621 & 11.64 \\
+Linear Transformer & 3.20 & 0.9075 & 0.7320 & 3\,844 & 192 & 5.15 \\
+Efficient Attention & 3.20 & 0.9059 & 0.7242 & 4\,629 & 249 & 4.49 \\
+ISAB & 7.95 & 0.9060 & 0.7252 & 8\,392 & 235 & 3.95 \\
+\quark{} (CS + UC) & 3.35 & 0.9065 & 0.7407 & 8\,233 & 299 & 9.47 \\
 \bottomrule
 \end{tabular}}
-\caption{OGBN-Products sampled node-classification results under the 13-epoch protocol. Rows report median (min, max) task accuracy over three seeds, median training seconds per epoch and validation seconds per full pass, and maximum peak allocation.}
+\caption{OGBN-Products sampled node-classification results under the 13-epoch protocol. CS denotes global chunk summaries and UC denotes the automatic uniformity controller. Rows report median task accuracy over three seeds, median training seconds per epoch and validation seconds per full pass, and maximum peak allocation.}
 \label{tab:products-main-results}
 \end{table}
 
 \subsection{Cross-benchmark summary}
 \label{sec:cross-benchmark-summary}
 
+\begin{samepage}
 \Cref{tab:cross-benchmark-scores,fig:cross-benchmark-scores} summarize task quality and resource efficiency without combining them into an overall ranking. For each metric and dataset $d$, let $x_{m,d}$ denote the reported value for method $m$, with $x_d^{\min}=\min_m x_{m,d}$ and $x_d^{\max}=\max_m x_{m,d}$. We normalize by
 \begin{equation}
 s_{m,d}=\begin{cases}
@@ -666,6 +668,8 @@ s_{m,d}=\begin{cases}
 \label{eq:cross-benchmark-normalization}
 \end{equation}
 assigning $s_{m,d}=0.5$ if all methods tie. Task quality uses median test accuracy or normalized test MAE. Efficiency uses the reported training time (per 100 optimizer steps for OpenABC-D and per epoch otherwise) and peak allocated memory. Each dataset contributes equally. \quark{} has the strongest aggregate task quality, while other methods offer training-time or memory advantages.
+\par
+\end{samepage}
 
 \begin{table}[t]
 \centering
@@ -697,7 +701,8 @@ The routing diagnostics use the preprocessing and batching described in \cref{ap
 \toprule
 Diagnostic & \quark{} $u_{\mathrm{target}}=0.02$ & \quark{} $u_{\mathrm{target}}=0.05$ & \quark{} $u_{\mathrm{target}}=0.10$ & \quark{} $u_{\mathrm{target}}=0.25$ & LSH / Reformer \\
 \midrule
-Validation / test accuracy $\uparrow$ & 0.884 / 0.859 & \textbf{0.902 / 0.885} & 0.876 / 0.839 & 0.864 / 0.824 & 0.806 / 0.765 \\
+Validation accuracy $\uparrow$ & 0.884 & \textbf{0.902} & 0.876 & 0.864 & 0.806 \\
+Test accuracy $\uparrow$ & 0.859 & \textbf{0.885} & 0.839 & 0.824 & 0.765 \\
 Positive-edge fraction & 0.111 & 0.101 & 0.152 & 0.158 & 0.198 \\
 Teacher effective attended-key fraction & 0.350 & 0.340 & 0.473 & 0.472 & 0.940 \\
 Maximum received-attention share & 0.234 & 0.255 & 0.172 & 0.155 & 0.023 \\
@@ -815,7 +820,8 @@ The best validation-selected setting is $u_{\mathrm{target}}=0.025$, which is us
 \toprule
 Diagnostic & \quark{} $0.015$ & \quark{} $0.025$ & \quark{} $0.0375$ & \quark{} $0.05$ & \quark{} $0.10$ & \quark{} $0.20$ & LSH / Reformer \\
 \midrule
-Validation / test accuracy $\uparrow$ & 0.9044 / 0.7392 & 0.9053 / 0.7413 & 0.9049 / 0.7399 & 0.9041 / 0.7369 & 0.9033 / 0.7385 & 0.9039 / 0.7387 & \textbf{0.9072 / 0.7452} \\
+Validation accuracy $\uparrow$ & 0.9044 & 0.9053 & 0.9049 & 0.9041 & 0.9033 & 0.9039 & \textbf{0.9072} \\
+Test accuracy $\uparrow$ & 0.7392 & 0.7413 & 0.7399 & 0.7369 & 0.7385 & 0.7387 & \textbf{0.7452} \\
 Positive-edge fraction & 0.176 & 0.229 & 0.243 & 0.217 & 0.124 & 0.188 & 0.117 \\
 Teacher effective attended-key fraction & 0.486 & 0.652 & 0.689 & 0.635 & 0.309 & 0.484 & 0.910 \\
 Maximum received-attention share & 0.045 & 0.030 & 0.029 & 0.036 & 0.090 & 0.103 & 0.002 \\
@@ -934,6 +940,23 @@ OpenABC-D runs use compact topological node encodings, no data augmentation, and
 
 \quark{} uses six bits per head, routing-loss weight $0.015$, and fixed uniformity weight $0.3$. The held-out test split contains 6k graphs with mean 79k nodes and maximum nearly 140k nodes, compared with 27k train and 33k validation mean nodes.
 
+\begin{figure}[p]
+\centering
+\includegraphics[width=\textwidth]{task_metric_ranges}
+\caption{Task metrics across three seeds for the main benchmarks and the MalNetTiny execution-backend ablation. Dots show medians and capped lines span the observed minima and maxima. Method colors match \cref{fig:cross-benchmark-scores}. Each panel uses its own horizontal scale. Higher is better for accuracy and lower is better for mean absolute error (MAE). \Cref{app:task-metric-ranges} lists the exact endpoints.}
+\label{fig:task-metric-ranges}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Exact task-metric ranges}
+\label{app:task-metric-ranges}
+
+Each cell gives the minimum and maximum across the same three seeds used for the medians in
+\cref{tab:malnet-main-results,tab:openabcd-main-results,tab:products-main-results,tab:malnet-quark-ablations}.
+
+\input{graphics/task_metric_range_endpoints}
+
 \section{Hard Execution Backends and Ablations}
 \label{app:execution-variants}
 \suppressfloats[t]
@@ -1034,17 +1057,17 @@ The backend comparison (\cref{tab:malnet-quark-ablations}) shows that basic sort
 \begin{table}[t]
 \centering
 \small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{lcccccl}
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}l C{.085\linewidth} *{2}{C{.09\linewidth}} C{.115\linewidth} C{.10\linewidth} >{\raggedright\arraybackslash}X@{}}
 \toprule
 Backend & Params (M) $\downarrow$ & Val. acc. $\uparrow$ & Test acc. $\uparrow$ & Train s/epoch $\downarrow$ & Peak alloc. GiB $\downarrow$ & Interpretation \\
 \midrule
-Sorted chunks & 3.30 & 0.874 (0.874, 0.888) & 0.855 (0.850, 0.864) & 48.82 & 2.26 & lowest runtime and peak allocation \\
-Sorted chunks + chunk summaries & 3.30 & 0.890 (0.876, 0.896) & \textbf{0.863 (0.841, 0.869)} & 54.66 & 2.50 & main comparison backend \\
-Sorted chunks + projected bucket summaries & 3.37 & \textbf{0.898 (0.890, 0.898)} & 0.860 (0.859, 0.874) & 66.77 & 2.52 & highest median validation accuracy, slower training \\
+SC & 3.30 & 0.874 & 0.855 & 48.82 & 2.26 & lowest runtime and peak allocation \\
+CS & 3.30 & 0.890 & \textbf{0.863} & 54.66 & 2.50 & main comparison backend \\
+PBS & 3.37 & \textbf{0.898} & 0.860 & 66.77 & 2.52 & highest median validation accuracy, slower training \\
 \bottomrule
-\end{tabular}}
-\caption{\quark{} hard-execution ablations under the MalNetTiny protocol in \cref{app:malnet-protocol}. Accuracy is median (min, max) over three seeds. Runtime is median train seconds per epoch. Peak allocated memory is the maximum across seeds.}
+\end{tabularx}
+\caption{\quark{} hard-execution ablations under the MalNetTiny protocol in \cref{app:malnet-protocol}. SC denotes sorted chunks, CS denotes global chunk summaries, and PBS denotes projected bucket summaries. Accuracy is the median over three seeds. \Cref{fig:task-metric-ranges} shows the observed ranges. Runtime is median train seconds per epoch. Peak allocated memory is the maximum across seeds.}
 \label{tab:malnet-quark-ablations}
 \end{table}
 

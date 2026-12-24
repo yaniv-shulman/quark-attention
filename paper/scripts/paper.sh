@@ -16,7 +16,7 @@ case "${1:-}" in
   lint)
     # Keep the release-candidate source's macro spacing, math, and terminology.
     chktex -q -n1 -n3 -n8 -n10 -n12 -n13 -n24 -n31 \
-      quark_attention.tex graphics/cross_benchmark_scorecard.tex
+      quark_attention.tex graphics/cross_benchmark_scorecard.tex graphics/task_metric_range_endpoints.tex
     ;;
   *)
     printf 'Usage: bash paper/scripts/paper.sh {build|lint}\n' >&2
