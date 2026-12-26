@@ -191,6 +191,16 @@ poetry run python paper/scripts/plot_cross_benchmark_scores.py
 poetry run python paper/scripts/plot_cross_benchmark_scores.py --check
 ```
 
+The task-metric range figure and exact appendix endpoints use the observed minima, medians, and maxima in
+[the range CSV](../paper/graphics/task_metric_ranges.csv). The generator writes both files under
+`$QUA_OUT_DIR/paper/graphics`. Use `--check` to verify the manuscript medians, appendix endpoints,
+and figure data hash.
+
+```bash
+poetry run python paper/scripts/plot_task_metric_ranges.py
+poetry run python paper/scripts/plot_task_metric_ranges.py --check
+```
+
 [abc]: https://zenodo.org/records/6399454
 [malnet]: https://pytorch-geometric.readthedocs.io/en/2.7.0/generated/torch_geometric.datasets.MalNetTiny.html
 [products]: https://ogb.stanford.edu/docs/nodeprop/#ogbn-products

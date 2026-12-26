@@ -1,0 +1,55 @@
+group,method,metric,minimum,median,maximum
+MalNetTiny,LSH / Reformer,Val. accuracy,0.804,0.816,0.822
+MalNetTiny,LSH / Reformer,Test accuracy,0.769,0.772,0.793
+MalNetTiny,Performer,Val. accuracy,0.782,0.808,0.828
+MalNetTiny,Performer,Test accuracy,0.766,0.775,0.776
+MalNetTiny,Linear Transformer,Val. accuracy,0.826,0.838,0.842
+MalNetTiny,Linear Transformer,Test accuracy,0.789,0.792,0.805
+MalNetTiny,Efficient Attention,Val. accuracy,0.842,0.852,0.866
+MalNetTiny,Efficient Attention,Test accuracy,0.805,0.813,0.841
+MalNetTiny,ISAB,Val. accuracy,0.828,0.836,0.852
+MalNetTiny,ISAB,Test accuracy,0.793,0.812,0.816
+MalNetTiny,QuARK,Val. accuracy,0.876,0.890,0.896
+MalNetTiny,QuARK,Test accuracy,0.841,0.863,0.869
+OpenABC-D,LSH / Reformer,Val. norm. MAE,0.267,0.327,0.468
+OpenABC-D,LSH / Reformer,Test norm. MAE,0.988,1.312,1.526
+OpenABC-D,LSH / Reformer,Node MAE,27784,31538,38122
+OpenABC-D,LSH / Reformer,Delay MAE,15810,25833,28777
+OpenABC-D,Performer,Val. norm. MAE,0.367,0.404,0.502
+OpenABC-D,Performer,Test norm. MAE,1.221,1.248,1.626
+OpenABC-D,Performer,Node MAE,24169,26097,40464
+OpenABC-D,Performer,Delay MAE,27010,29836,30796
+OpenABC-D,Linear Transformer,Val. norm. MAE,0.391,0.397,0.458
+OpenABC-D,Linear Transformer,Test norm. MAE,1.223,1.491,1.552
+OpenABC-D,Linear Transformer,Node MAE,25494,32241,36181
+OpenABC-D,Linear Transformer,Delay MAE,27621,31604,32610
+OpenABC-D,Efficient Attention,Val. norm. MAE,0.300,0.369,0.389
+OpenABC-D,Efficient Attention,Test norm. MAE,0.914,1.268,1.598
+OpenABC-D,Efficient Attention,Node MAE,23024,36726,38723
+OpenABC-D,Efficient Attention,Delay MAE,17057,19354,31207
+OpenABC-D,ISAB,Val. norm. MAE,0.300,0.420,0.487
+OpenABC-D,ISAB,Test norm. MAE,1.069,1.201,1.519
+OpenABC-D,ISAB,Node MAE,26132,27200,39707
+OpenABC-D,ISAB,Delay MAE,19719,26148,27041
+OpenABC-D,QuARK,Val. norm. MAE,0.243,0.256,0.256
+OpenABC-D,QuARK,Test norm. MAE,0.970,1.064,1.260
+OpenABC-D,QuARK,Node MAE,20004,24450,27416
+OpenABC-D,QuARK,Delay MAE,19302,22080,30081
+OGBN-Products,LSH / Reformer,Val. accuracy,0.9075,0.9079,0.9082
+OGBN-Products,LSH / Reformer,Test accuracy,0.7467,0.7482,0.7488
+OGBN-Products,Performer,Val. accuracy,0.8996,0.9008,0.9014
+OGBN-Products,Performer,Test accuracy,0.7035,0.7075,0.7078
+OGBN-Products,Linear Transformer,Val. accuracy,0.9070,0.9075,0.9078
+OGBN-Products,Linear Transformer,Test accuracy,0.7295,0.7320,0.7324
+OGBN-Products,Efficient Attention,Val. accuracy,0.9049,0.9059,0.9064
+OGBN-Products,Efficient Attention,Test accuracy,0.7198,0.7242,0.7275
+OGBN-Products,ISAB,Val. accuracy,0.9056,0.9060,0.9066
+OGBN-Products,ISAB,Test accuracy,0.7233,0.7252,0.7281
+OGBN-Products,QuARK,Val. accuracy,0.9062,0.9065,0.9066
+OGBN-Products,QuARK,Test accuracy,0.7388,0.7407,0.7421
+MalNetTiny backends,Sorted chunks,Val. accuracy,0.874,0.874,0.888
+MalNetTiny backends,Sorted chunks,Test accuracy,0.850,0.855,0.864
+MalNetTiny backends,Chunk summaries,Val. accuracy,0.876,0.890,0.896
+MalNetTiny backends,Chunk summaries,Test accuracy,0.841,0.863,0.869
+MalNetTiny backends,Projected bucket summaries,Val. accuracy,0.890,0.898,0.898
+MalNetTiny backends,Projected bucket summaries,Test accuracy,0.859,0.860,0.874
