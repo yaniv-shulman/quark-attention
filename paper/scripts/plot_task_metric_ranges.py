@@ -25,11 +25,13 @@ GROUPS = (
     ("MalNetTiny", "malnet-main-results", ("Val. accuracy", "Test accuracy")),
     ("OpenABC-D", "openabcd-main-results", ("Val. norm. MAE", "Test norm. MAE", "Node MAE", "Delay MAE")),
     ("OGBN-Products", "products-main-results", ("Val. accuracy", "Test accuracy")),
+    ("City-Networks Paris", "paris-results", ("Val. accuracy", "Test accuracy")),
     ("MalNetTiny backends", "malnet-quark-ablations", ("Val. accuracy", "Test accuracy")),
 )
 # Use the method colors from Figure 3 (plot_cross_benchmark_scores.py).
 METHOD_COLORS = {
     "LSH / Reformer": "#7B61A8",
+    "LSH": "#7B61A8",
     "Performer": "#6B7280",
     "Linear Transformer": "#009E73",
     "Efficient Attention": "#D55E00",
@@ -73,7 +75,7 @@ def read_results(paper_dir: Path) -> Results:
 
     manuscript = (paper_dir / "quark_attention.tex").read_text()
     if set(data) != {group for group, _, _ in GROUPS}:
-        raise ValueError("Range data must cover the three benchmarks and execution-backend ablation.")
+        raise ValueError("Range data must cover the four benchmarks and execution-backend ablation.")
     for group, label, metrics in GROUPS:
         marker = rf"\label{{tab:{label}}}"
         if manuscript.count(marker) != 1:
@@ -131,6 +133,14 @@ def endpoint_tables(results: Results) -> str:
             (("OpenABC-D", regression, (3, 3, 0, 0)),),
         ),
         (
+            r"& \multicolumn{2}{c}{City-Networks Paris} \\"
+            "\n"
+            r"\cmidrule(lr){2-3}"
+            "\n"
+            r"Attention & Val. accuracy & Test accuracy \\",
+            (("City-Networks Paris", accuracy, (4, 4)),),
+        ),
+        (
             r"& \multicolumn{2}{c}{MalNetTiny backend ablation} \\"
             "\n"
             r"\cmidrule(lr){2-3}"
@@ -172,17 +182,17 @@ def plot_results(results: Results, destination: Path, *, data_hash: str) -> None
         destination: PNG path.
         data_hash: SHA-256 of the CSV used for the figure.
     """
-    figure = plt.figure(figsize=(6.5, 6.6), layout=None)
+    figure = plt.figure(figsize=(6.5, 8.1), layout=None)
     grid = figure.add_gridspec(
-        4,
+        len(GROUPS),
         4,
         left=0.276,
         right=0.98,
-        top=0.91,
-        bottom=0.11,
+        top=0.93,
+        bottom=0.09,
         hspace=0.95,
         wspace=0.72,
-        height_ratios=(6, 6, 6, 3.8),
+        height_ratios=(6, 6, 6, 6, 3.8),
     )
 
     for row, (group, _, metrics) in enumerate(GROUPS):
@@ -213,7 +223,7 @@ def plot_results(results: Results, destination: Path, *, data_hash: str) -> None
             axis.spines[["left", "right", "top"]].set_visible(False)
             axis.spines["bottom"].set_color("#8C9AA6")
             if column == 0:
-                figure.text(0.025, axis.get_position().y1 + 0.044, group, fontsize=10, fontweight="bold")
+                figure.text(0.025, axis.get_position().y1 + 0.036, group, fontsize=10, fontweight="bold")
 
     legend = [
         Line2D([], [], color="#333333", marker="o", markersize=4, linestyle="none", label="Median"),

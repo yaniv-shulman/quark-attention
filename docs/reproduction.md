@@ -182,8 +182,9 @@ poetry run python paper/scripts/plot_routing_diagnostics.py \
   products-sweep "$QUA_OUT_DIR/experiments/products-diag"
 ```
 
-The cross-benchmark scorecard reads the three main performance tables in the
-manuscript. The generator writes its output under `$QUA_OUT_DIR/paper/graphics`.
+The cross-benchmark scorecard reads the four main performance tables in the manuscript. Task quality includes Paris.
+Training and memory efficiency cover MalNetTiny, OpenABC-D, and OGBN-Products, which use the same device-memory policy.
+The generator writes its output under `$QUA_OUT_DIR/paper/graphics`.
 Use `--check` to validate the copy shipped with the paper.
 
 ```bash
