@@ -102,11 +102,15 @@ def test_city_launcher_defaults_to_the_graphgps_protocol(
         assert row[row.index("--city") + 1] == city
         assert row[row.index("--phase") + 1] == "preliminary"
         config = get_experiment_config(row[5:])
-        assert config.backbone == "graphgps" and config.reformer_config.hidden_size == 128
-        assert config.num_epochs == 10_000 and config.num_experiments == 1 and config.seed == 0
+        assert protocol_settings(config)["backbone"] == "graphgps"
+        assert config.reformer_config.hidden_size == 128
+        assert config.num_epochs == 7_000 and config.num_experiments == 1 and config.seed == 52
         assert config.validation_every_epochs == 100 and config.evaluate_test and config.offload_saved_tensors
         assert config.tensorboard_log_steps == 0 and config.log_to_tensorboard_global
         assert config.patience is None and config.patience_epochs is None
+        if config.method == "isab":
+            attention = config.reformer_config.config_attention
+            assert attention is not None and attention.isab_num_inducing_points == 64
         assert Path(row[row.index("--experiments-dir") + 1]).parent == (
             output / "experiments" / "city-networks" / city / "preliminary"
         )
@@ -135,11 +139,25 @@ def test_city_comparison_uses_the_same_budget_and_warmup_for_all_methods(tmp_pat
     protocols = []
     for row in rows:
         config = get_experiment_config(row[5:])
-        assert config.backbone == "graphgps" and config.phase == "comparison"
+        assert protocol_settings(config)["backbone"] == "graphgps" and config.phase == "comparison"
         assert config.seed == 52 and config.num_experiments == 3
-        assert config.num_epochs == 10_000 and config.warmup_steps_fraction == 0.01
+        assert config.num_epochs == 7_000 and config.warmup_steps_fraction == 100 / 7_000
+        assert config.num_warmup_steps == 100
         assert config.patience is None and config.patience_epochs is None
         assert config.validation_every_epochs == 100 and config.tensorboard_log_steps == 0
+        attention = config.reformer_config.config_attention
+        assert attention is not None
+        if config.method == "isab":
+            assert attention.isab_num_inducing_points == 64
+        elif config.method == "quark":
+            bucket = attention.config_bucket_attention
+            assert bucket is not None and bucket.config_quark_attention is not None
+            router = bucket.config_quark_attention
+            assert router.num_bits == 12 and router.share_routing_encoder
+            assert router.attention_bucket_uniformity_weight == 2.25 and not router.attention_bucket_auto_uniformity
+            assert router.attention_bucket_routing_loss_weight == 0.00213333312
+            assert router.quark_attention_backend == "sorted_chunk_plus_chunk_summary"
+            assert not router.quark_auxiliary_detach_samples
         protocols.append(protocol_settings(config))
 
     assert all(protocol == protocols[0] for protocol in protocols)
@@ -176,7 +194,6 @@ def test_city_diagnostic_launcher_sets_requested_logging_interval(tmp_path: Path
     ("options", "expected"),
     [
         (["--phase", "diagnostics"], None),
-        (["--phase", "diagnostics", "--backbone", "products"], "50"),
         (["--phase", "preliminary", "--patience-epochs", "75"], "75"),
         (["--phase", "diagnostics", "--disable-early-stopping"], None),
         (["--phase", "profile"], None),
@@ -219,22 +236,15 @@ def test_city_launcher_forwards_weight_only_to_quark(tmp_path: Path) -> None:
     assert all("--quark-routing-loss-weight" not in args for args in baselines)
 
 
-@pytest.mark.parametrize("option", ["--random-walk-pe", "--no-gcn"])
-def test_city_model_options_are_city_only(tmp_path: Path, option: str) -> None:
-    """Forward opt-in model options to City-Networks and reject them for published suites."""
-    base = ["bash", str(ROOT / "experiments/reproduce.sh")]
-    options = ["--dry-run", "--method", "quark", option]
-    rejected = subprocess.run(
-        [*base, "city-networks-paris", *options], cwd=tmp_path, capture_output=True, text=True, check=False
-    )
-    assert rejected.returncode == 2
-    city = subprocess.run(
-        [*base, "city-networks-paris", *options, "--backbone", "products"],
+@pytest.mark.parametrize("options", (["--backbone", "products"], ["--random-walk-pe"], ["--no-gcn"]))
+def test_city_launcher_rejects_alternate_backbone_options(tmp_path: Path, options: list[str]) -> None:
+    """Reject options for the removed City-Networks backbone and its feature ablations."""
+    launcher = str(ROOT / "experiments/reproduce.sh")
+    result = subprocess.run(
+        ["bash", launcher, "city-networks-paris", "--dry-run", *options],
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
-    assert option in shlex.split(city.stdout)
-    products = subprocess.run([*base, "products", *options], cwd=tmp_path, capture_output=True, check=False)
-    assert products.returncode == 2
+    assert result.returncode == 2

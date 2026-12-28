@@ -6,7 +6,6 @@ usage() {
     'Suites: malnet-tiny, openabc-d, products, malnet-ablations, malnet-router-sharing,' \
     '        malnet-diagnostics, products-diagnostics, city-networks-{paris,shanghai,la,london}' \
     'City options: --phase preliminary|profile|diagnostics|comparison, --num-epochs N, --validate-every-epochs N' \
-    'City model options: --backbone graphgps|products (default: graphgps), --random-walk-pe, --no-gcn' \
     'City diagnostics option: --tensorboard-log-steps N' \
     'City QuARK option: --quark-routing-loss-weight W' \
     'City stopping options: --patience-epochs N or --disable-early-stopping' \
@@ -26,15 +25,12 @@ shift
 dry_run=false
 method=""
 city_phase=""
-city_backbone=""
 city_epochs=""
 city_validation=""
 city_log_steps=""
 city_patience_epochs=""
 city_stop_disabled=false
 city_quark_loss_weight=""
-city_random_walk_pe=false
-city_no_gcn=false
 while (($# > 0)); do
   case "$1" in
     --dry-run)
@@ -47,10 +43,6 @@ while (($# > 0)); do
       ;;
     --phase)
       city_phase="${2:?Supply a City-Networks phase.}"
-      shift 2
-      ;;
-    --backbone)
-      city_backbone="${2:?Supply a City-Networks backbone.}"
       shift 2
       ;;
     --num-epochs)
@@ -76,14 +68,6 @@ while (($# > 0)); do
     --quark-routing-loss-weight)
       city_quark_loss_weight="${2:?Supply a QuARK routing-loss weight.}"
       shift 2
-      ;;
-    --random-walk-pe)
-      city_random_walk_pe=true
-      shift
-      ;;
-    --no-gcn)
-      city_no_gcn=true
-      shift
       ;;
     *)
       usage >&2
@@ -135,17 +119,8 @@ case "${suite}" in
     runner=run_city_networks_exp
     city="${suite#city-networks-}"
     city_phase="${city_phase:-preliminary}"
-    city_backbone="${city_backbone:-graphgps}"
     if [[ ! "${city_phase}" =~ ^(preliminary|profile|diagnostics|comparison)$ ]]; then
       printf 'Choose a City-Networks phase: preliminary, profile, diagnostics or comparison.\n' >&2
-      exit 2
-    fi
-    if [[ ! "${city_backbone}" =~ ^(graphgps|products)$ ]]; then
-      printf 'Choose the graphgps or products City-Networks backbone.\n' >&2
-      exit 2
-    fi
-    if [[ "${city_backbone}" == graphgps && ("${city_random_walk_pe}" == true || "${city_no_gcn}" == true) ]]; then
-      printf '%s\n' '--random-walk-pe and --no-gcn require --backbone products.' >&2
       exit 2
     fi
     if [[ -n "${city_log_steps}" && ("${city_phase}" != diagnostics || ! "${city_log_steps}" =~ ^[1-9][0-9]*$) ]]; then
@@ -159,14 +134,9 @@ case "${suite}" in
         exit 2
       fi
     fi
-    if [[ "${city_phase}" == comparison ]]; then
-      if [[ "${city_backbone}" == graphgps && -n "${city_patience_epochs}" ]]; then
-        printf 'GraphGPS comparisons require early stopping to be disabled.\n' >&2
-        exit 2
-      elif [[ "${city_backbone}" == products && -z "${city_epochs}" ]]; then
-        printf 'Products-style City-Networks comparisons require an explicit --num-epochs.\n' >&2
-        exit 2
-      fi
+    if [[ "${city_phase}" == comparison && -n "${city_patience_epochs}" ]]; then
+      printf 'GraphGPS comparisons require early stopping to be disabled.\n' >&2
+      exit 2
     fi
     epochs="${city_epochs}"
     if [[ (-n "${epochs}" && ! "${epochs}" =~ ^[1-9][0-9]*$) ||
@@ -178,10 +148,6 @@ case "${suite}" in
       ("${city_stop_disabled}" == true || ! "${city_patience_epochs}" =~ ^[1-9][0-9]*$) ]]; then
       printf '%s\n' '--patience-epochs requires a positive interval and early stopping enabled.' >&2
       exit 2
-    fi
-    if [[ "${city_backbone}" == products && "${city_stop_disabled}" == false &&
-      "${city_phase}" =~ ^(preliminary|diagnostics)$ ]]; then
-      city_patience_epochs="${city_patience_epochs:-50}"
     fi
     stopping=(--disable-early-stopping)
     if [[ -n "${city_patience_epochs}" ]]; then
@@ -195,8 +161,8 @@ case "${suite}" in
 esac
 
 if [[ "${dataset}" != city_networks &&
-  (-n "${city_backbone}${city_phase}${city_epochs}${city_validation}${city_log_steps}${city_patience_epochs}${city_quark_loss_weight}" ||
-  "${city_stop_disabled}" == true || "${city_random_walk_pe}" == true || "${city_no_gcn}" == true) ]]; then
+  (-n "${city_phase}${city_epochs}${city_validation}${city_log_steps}${city_patience_epochs}${city_quark_loss_weight}" ||
+  "${city_stop_disabled}" == true) ]]; then
   usage >&2
   exit 2
 fi
@@ -223,7 +189,9 @@ run_variant() {
   if [[ -n "${seed}" ]]; then
     budget+=(--seed "${seed}")
   fi
-  budget+=(--num-experiments "${repeats}")
+  if [[ -n "${repeats}" ]]; then
+    budget+=(--num-experiments "${repeats}")
+  fi
   if [[ -n "${epochs}" ]]; then
     budget+=(--num-epochs "${epochs}")
   fi
@@ -295,33 +263,21 @@ case "${suite}" in
     run_variant lsh lsh 52 1
     ;;
   city-networks-paris | city-networks-shanghai | city-networks-la | city-networks-london)
-    repeats=1
-    city_seed=""
-    if [[ "${city_phase}" == comparison ]]; then
-      repeats=3
-      city_seed=52
-    fi
     logging=(--disable-tensorboard)
-    if [[ "${city_phase}" == preliminary || ("${city_phase}" == comparison && "${city_backbone}" == graphgps) ]]; then
+    if [[ "${city_phase}" =~ ^(preliminary|comparison)$ ]]; then
       logging=(--tensorboard-log-steps 0)
     elif [[ "${city_phase}" == diagnostics ]]; then
       logging=()
-      if [[ -n "${city_log_steps}" || "${city_backbone}" == products ]]; then
-        logging=(--tensorboard-log-steps "${city_log_steps:-10}")
+      if [[ -n "${city_log_steps}" ]]; then
+        logging=(--tensorboard-log-steps "${city_log_steps}")
       fi
     fi
     model_options=()
     if [[ -n "${city_validation}" ]]; then
       model_options+=(--validate-every-epochs "${city_validation}")
     fi
-    if [[ "${city_backbone}" == graphgps && "${city_phase}" =~ ^(preliminary|diagnostics)$ ]]; then
+    if [[ "${city_phase}" =~ ^(preliminary|diagnostics)$ ]]; then
       model_options+=(--evaluate-test)
-    fi
-    if [[ "${city_random_walk_pe}" == true ]]; then
-      model_options+=(--random-walk-pe)
-    fi
-    if [[ "${city_no_gcn}" == true ]]; then
-      model_options+=(--no-gcn)
     fi
     failed=0
     for variant in "${methods[@]}"; do
@@ -329,8 +285,8 @@ case "${suite}" in
       if [[ "${variant}" == quark && -n "${city_quark_loss_weight}" ]]; then
         method_options=(--quark-routing-loss-weight "${city_quark_loss_weight}")
       fi
-      if ! run_variant "${variant}" "${variant}" "${city_seed}" "${repeats}" \
-        --city "${city}" --phase "${city_phase}" --backbone "${city_backbone}" \
+      if ! run_variant "${variant}" "${variant}" "" "" \
+        --city "${city}" --phase "${city_phase}" \
         "${logging[@]}" "${model_options[@]}" "${method_options[@]}"; then
         failed=1
       fi

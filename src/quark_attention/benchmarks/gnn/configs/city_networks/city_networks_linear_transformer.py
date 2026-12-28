@@ -1,14 +1,25 @@
 """City-Networks Linear Transformer attention configuration."""
 
+import copy
 from pathlib import Path
 from typing import Any
 
 from quark_attention.benchmarks.gnn.configs.city_networks import _city_networks_base as base
-from quark_attention.benchmarks.gnn.configs.products import products_linear_transformer as products
+from quark_attention.models.transformer.custom_reformer.config import ConfigAttention
 
-config_file = Path(__file__).resolve()
+config_file: Path = Path(__file__).resolve()
 method = "linear_transformer"
-reformer_config = base.make_encoder_config(products.reformer_config)
+reformer_config = copy.deepcopy(base.reformer_config)
+
+config_attention = ConfigAttention(
+    attn_head_size=base.attention_head_size,
+    attn_chunk_length=base.attn_chunk_length,
+    attn_probs_dropout_prob=base.attention_dropout,
+    num_attn_heads=base.num_attention_heads,
+)
+
+reformer_config.attn_layers = [method] * base.num_hidden_layers
+reformer_config.config_attention = config_attention
 
 
 def __getattr__(name: str) -> Any:

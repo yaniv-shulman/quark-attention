@@ -92,28 +92,3 @@ def test_synthetic_split_is_deterministic_and_independent_of_training_rng() -> N
     assert first.split_counts == {"train": 6, "val": 6, "test": 55}
     assert torch.equal(torch.stack(first.masks).sum(0), torch.ones(67, dtype=torch.long))
     assert torch.equal(first.features, different.features)
-
-
-def test_random_walk_features_preserve_node_order_and_cache_encoding(
-    tmp_path: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Cache label-free return probabilities and append them after the original features."""
-    first = city_data.synthetic_city_graph(split_seed=17)
-    second = city_data.synthetic_city_graph(split_seed=18)
-    monkeypatch.setenv("QUA_DATA_DIR", str(tmp_path))
-    cache_dir = city_data.random_walk_cache_dir()
-    assert cache_dir == tmp_path / "datasets/derived/city-networks/1.0/random-walk-pe"
-    transform = mocker.spy(city_data, "AddRandomWalkPE")
-
-    encoded_first = city_data.append_random_walk_encoding(first, cache_dir=cache_dir)
-    encoded_second = city_data.append_random_walk_encoding(second, cache_dir=cache_dir)
-
-    transform.assert_called_once_with(walk_length=16, attr_name="random_walk_pe")
-    assert encoded_first.features.shape == (67, 53)
-    assert torch.equal(encoded_first.features[:, :37], first.features)
-    assert torch.equal(encoded_first.features[:, 37], torch.zeros(67))
-    assert torch.equal(encoded_first.features[:, 38], torch.full((67,), 0.5))
-    assert torch.equal(encoded_first.features, encoded_second.features)
-    assert encoded_first.edges is first.edges and encoded_first.labels is first.labels
-    assert encoded_first.split_sha256 == first.split_sha256
-    assert encoded_second.split_sha256 == second.split_sha256

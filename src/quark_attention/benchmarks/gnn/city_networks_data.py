@@ -1,15 +1,13 @@
 """Load released City-Networks graphs and validate their fixed transductive splits."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import ClassVar
 
 import torch
 from torch_geometric.data import Data
 from torch_geometric.datasets import CityNetwork
-from torch_geometric.transforms import AddRandomWalkPE
 from torch_geometric.utils import is_undirected
 
 from quark_attention.context.context import dataset_local_root_dir
@@ -23,7 +21,6 @@ CITY_SIZES = {
 FEATURES = 37
 CLASSES = 10
 DATASET_VERSION = "1.0"
-RANDOM_WALK_STEPS = 16
 SMOKE_SPLIT_SEED = 2026
 
 
@@ -127,56 +124,6 @@ def load_city_network(*, city: str, root: Path | None = None) -> CityGraph:
     data = CityNetwork(root=str(dataset_root), name=city, augmented=True)[0]
     validate_city_graph(data, release_size=CITY_SIZES[city])
     return CityGraph(data.x, data.edge_index, data.y, (data.train_mask, data.val_mask, data.test_mask), "released")
-
-
-def random_walk_cache_dir() -> Path:
-    """Return the cache directory for unweighted City-Networks return probabilities."""
-    return dataset_local_root_dir(dataset_name="city-networks", dataset_version=DATASET_VERSION, derived=True) / (
-        "random-walk-pe"
-    )
-
-
-def append_random_walk_encoding(graph: CityGraph, *, cache_dir: Path | None = None) -> CityGraph:
-    """Append the exact return probability at each of 16 walk lengths.
-
-    Args:
-        graph: Full CPU graph with the original [nodes, 37] input features.
-        cache_dir: Optional cache for encodings keyed by graph adjacency and node count.
-
-    Returns:
-        Graph with [nodes, 53] features in the original node order and the same splits.
-
-    Raises:
-        ValueError: If the feature or encoding tensors are invalid.
-    """
-    nodes, features = graph.features.shape
-    if features != FEATURES:
-        raise ValueError("Random-walk encoding requires the original 37 City-Networks features.")
-    cache_path: Path | None = None
-    if cache_dir is not None:
-        edge_key = sha256(graph.edges.contiguous().numpy().tobytes()).hexdigest()
-        cache_path = cache_dir / f"v1-{nodes}-walk{RANDOM_WALK_STEPS}-{edge_key}.pt"
-
-    cached = cache_path is not None and cache_path.is_file()
-    if cache_path is not None and cached:
-        encoding = torch.load(cache_path, map_location="cpu", weights_only=True)
-    else:
-        walk = AddRandomWalkPE(walk_length=RANDOM_WALK_STEPS, attr_name="random_walk_pe")
-        encoding = walk(Data(edge_index=graph.edges, num_nodes=nodes)).random_walk_pe
-    if (
-        not isinstance(encoding, torch.Tensor)
-        or encoding.shape != (nodes, RANDOM_WALK_STEPS)
-        or encoding.dtype != torch.float32
-        or not torch.isfinite(encoding).all().item()
-    ):
-        raise ValueError("Expected finite float32 City-Networks random-walk return probabilities.")
-    if cache_path is not None and not cached:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=cache_path.parent) as temporary_dir:
-            staged_path = Path(temporary_dir) / cache_path.name
-            torch.save(encoding, staged_path)
-            staged_path.replace(cache_path)
-    return replace(graph, features=torch.cat((graph.features, encoding), dim=1))
 
 
 def synthetic_city_graph(*, nodes: int = 67, split_seed: int = SMOKE_SPLIT_SEED) -> CityGraph:

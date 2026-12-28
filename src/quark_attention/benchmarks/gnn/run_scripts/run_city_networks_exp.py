@@ -14,10 +14,8 @@ from quark_attention.benchmarks.gnn.city_networks_data import (
     DATASET_VERSION,
     SMOKE_SPLIT_SEED,
     CityGraph,
-    append_random_walk_encoding,
     city_networks_root,
     load_city_network,
-    random_walk_cache_dir,
     synthetic_city_graph,
 )
 from quark_attention.benchmarks.gnn.common.experiment_config import (
@@ -38,7 +36,6 @@ from quark_attention.benchmarks.gnn.common.run_city_networks import (
 from quark_attention.benchmarks.gnn.configs.city_networks import _city_networks_base as base
 from quark_attention.context.context import get_experiments_dir
 from quark_attention.models.transformer.custom_reformer.config import MAX_QUARK_NUM_BITS
-from quark_attention.utils.gnn_common import DEFAULT_PATIENCE_DELTA
 
 CITY_PHASES = ("preliminary", "profile", "diagnostics", "comparison", "smoke")
 
@@ -52,14 +49,14 @@ def _parser() -> argparse.ArgumentParser:
     parser = make_experiment_parser(
         description=__doc__ or "City-Networks runner",
         default_config="city_networks.city_networks_quark",
-        default_patience=10,
-        default_patience_fraction=0.5,
+        default_patience=None,
+        default_patience_fraction=0.0,
     )
 
     parser.add_argument("--city", choices=CITY_SIZES, default="paris")
     parser.add_argument("--phase", choices=CITY_PHASES, default="preliminary")
-    parser.add_argument("--backbone", choices=("graphgps", "products"), default="graphgps")
-    parser.add_argument("--graphgps-width", type=int, choices=(base.hidden_size,), help="Fixed GraphGPS hidden width.")
+    # Accept the GraphGPS argument in saved comparison commands.
+    parser.add_argument("--backbone", choices=("graphgps",), help=argparse.SUPPRESS)
 
     parser.add_argument(
         "--offload-saved-tensors",
@@ -70,8 +67,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--evaluate-test", action="store_true", help="Score test once using the selected checkpoint.")
     parser.add_argument("--device", choices=("cpu", "cuda"), help="Defaults to CPU for smoke and CUDA otherwise.")
     parser.add_argument("--split-seed", type=int, help="Only for synthetic smoke runs. Real cities use released masks.")
-    parser.add_argument("--random-walk-pe", action="store_true", help="Append 16 unweighted random-walk features.")
-    parser.add_argument("--no-gcn", action="store_false", dest="use_gcn", help="Bypass graph convolution.")
     parser.add_argument("--learning-rate", type=float)
     warmup = parser.add_mutually_exclusive_group()
     warmup.add_argument("--warmup-steps-fraction", type=float, help="Fraction of the optimizer budget used for warmup.")
@@ -102,59 +97,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--lsh-bucket-factors", nargs="+", type=int, help="Override LSH bucket factorization.")
     parser.add_argument("--lsh-num-hashes", type=int, help="Override the number of independent LSH hash rounds.")
     parser.add_argument("--isab-num-inducing-points", type=int, help="Override the number of learned inducing points.")
-    parser.set_defaults(patience=None, patience_delta=None, patience_min_epoch_fraction=None)
+    parser.set_defaults(patience_delta=0.0)
     return parser
-
-
-def _set_protocol_defaults(
-    config: CityExperimentConfig, args: argparse.Namespace, parser: argparse.ArgumentParser
-) -> None:
-    """Set defaults for the selected backbone before applying explicit overrides.
-
-    Args:
-        config: Resolved method configuration to update in place.
-        args: Parsed CLI options. Unset patience settings receive backbone-specific defaults.
-        parser: Parser used to report incompatible settings.
-
-    Raises:
-        SystemExit: If the backbone and CLI options are incompatible.
-    """
-    graphgps = args.backbone == "graphgps"
-    config.backbone = args.backbone
-    config.evaluate_test = args.evaluate_test
-
-    if not graphgps and (args.graphgps_width is not None or args.offload_saved_tensors is True):
-        parser.error("--graphgps-width and CPU offload require the GraphGPS backbone.")
-
-    if args.patience_delta is None:
-        args.patience_delta = 0.0 if graphgps else DEFAULT_PATIENCE_DELTA
-
-    if args.patience_min_epoch_fraction is None:
-        args.patience_min_epoch_fraction = 0.0 if graphgps else 0.5
-
-    if not graphgps:
-        if args.patience is None:
-            args.patience = 10
-
-        products = load_experiment_config(name=f"products.products_{config.method}")
-        config.reformer_config = base.make_encoder_config(products.reformer_config, legacy_products=True)
-        config.num_epochs = 5
-        config.seed = 52
-        config.use_batch_norm = False
-        config.learning_rate = 1e-3
-        config.grad_clip_norm = 5.0
-        config.warmup_steps_fraction = 0.01
-        config.validation_every_epochs = 1
-        return
-
-    if args.random_walk_pe or not args.use_gcn:
-        parser.error("GraphGPS requires graph convolution and the released features without positional encodings.")
-
-    config.warmup_steps_fraction = (
-        base.comparison_warmup_steps_fraction if args.phase == "comparison" else base.warmup_steps_fraction
-    )
-    if args.phase == "comparison" and args.warmup_steps_fraction not in (None, config.warmup_steps_fraction):
-        parser.error(f"The GraphGPS comparison uses a warmup fraction of {config.warmup_steps_fraction:g}.")
 
 
 def _quark_overrides(config: CityExperimentConfig, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -262,6 +206,7 @@ def _lsh_overrides(config: CityExperimentConfig, args: argparse.Namespace, parse
         SystemExit: If an override is invalid or applied to a method without LSH.
     """
     factors, hashes = args.lsh_bucket_factors, args.lsh_num_hashes
+
     if factors is None and hashes is None:
         return
 
@@ -318,9 +263,6 @@ def _validate_options(config: CityExperimentConfig, parser: argparse.ArgumentPar
     if not math.isfinite(config.learning_rate) or config.learning_rate <= 0:
         parser.error("Learning rate must be finite and positive.")
 
-    if not 0 <= config.warmup_steps_fraction < 1:
-        parser.error("Warmup fraction must be in [0, 1).")
-
     if config.patience is not None and config.patience < 1:
         parser.error("Early-stopping patience must be positive.")
 
@@ -332,6 +274,45 @@ def _validate_options(config: CityExperimentConfig, parser: argparse.ArgumentPar
 
     if not 0 <= config.patience_min_epoch_fraction <= 1:
         parser.error("Minimum-epoch fraction must be in [0, 1].")
+
+
+def _set_warmup(config: CityExperimentConfig, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Resolve the warmup count and fraction for the planned optimizer budget.
+
+    Args:
+        config: Experiment settings with the validated number of optimizer updates.
+        args: Optional exact or fractional warmup override.
+        parser: Parser used to report invalid or incompatible overrides.
+
+    Raises:
+        SystemExit: If the warmup is invalid or changes the GraphGPS comparison schedule.
+    """
+    steps: int | None = args.warmup_steps
+    fraction: float | None = args.warmup_steps_fraction
+
+    if steps is not None and not 0 <= steps <= config.num_epochs:
+        parser.error("--warmup-steps must be between zero and the planned number of updates.")
+
+    if fraction is not None and not 0 <= fraction < 1:
+        parser.error("Warmup fraction must be in [0, 1).")
+
+    default_steps = min(config.num_warmup_steps, config.num_epochs)
+    default_fraction = default_steps / config.num_epochs
+
+    if config.phase == "comparison" and (
+        steps not in (None, default_steps) or fraction not in (None, default_fraction)
+    ):
+        parser.error(f"The GraphGPS comparison uses exactly {default_steps} warmup updates.")
+
+    if steps is not None:
+        config.num_warmup_steps = steps
+        config.warmup_steps_fraction = steps / config.num_epochs
+    elif fraction is not None and fraction != default_fraction:
+        config.num_warmup_steps = int(config.num_epochs * fraction)
+        config.warmup_steps_fraction = fraction
+    else:
+        config.num_warmup_steps = default_steps
+        config.warmup_steps_fraction = default_fraction
 
 
 def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentConfig:
@@ -362,7 +343,13 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
         parser.error(f"Unknown City-Networks configuration {name!r}.")
 
     copy_attention_settings(config=config)
-    _set_protocol_defaults(config, args, parser)
+
+    if args.phase == "comparison" and args.num_epochs not in (None, config.num_epochs):
+        parser.error(f"The GraphGPS comparison uses exactly {config.num_epochs} optimizer steps.")
+
+    if args.phase != "comparison":
+        config.num_experiments = 1
+
     apply_common_overrides(config=config, args=args)
     config.patience_epochs = args.patience_epochs
 
@@ -374,17 +361,14 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
 
     config.city = args.city
     config.phase = args.phase
+    config.evaluate_test = args.evaluate_test
     config.device_name = args.device if args.device is not None else ("cpu" if args.phase == "smoke" else "cuda")
 
     config.offload_saved_tensors = (
-        args.offload_saved_tensors
-        if args.offload_saved_tensors is not None
-        else config.backbone == "graphgps" and config.device_name == "cuda"
+        args.offload_saved_tensors if args.offload_saved_tensors is not None else config.device_name == "cuda"
     )
 
     config.split_seed = args.split_seed
-    config.random_walk_pe = args.random_walk_pe
-    config.use_gcn = args.use_gcn
 
     if config.phase == "smoke":
         if config.split_seed is None:
@@ -398,59 +382,42 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
     if config.phase == "profile" and args.num_epochs is None:
         config.num_epochs = 5
 
-    if config.phase == "comparison":
-        if config.backbone == "graphgps":
-            if config.num_epochs != base.num_epochs:
-                parser.error(f"GraphGPS comparisons use exactly {base.num_epochs} optimizer steps.")
-
-            if config.patience is not None or config.patience_epochs is not None:
-                parser.error("GraphGPS comparisons require early stopping to be disabled.")
-        elif args.num_epochs is None:
-            parser.error("A comparison requires an explicitly chosen --num-epochs.")
-
-        if args.seed is None:
-            config.seed = 52
+    if config.phase == "comparison" and (config.patience is not None or config.patience_epochs is not None):
+        parser.error("GraphGPS comparisons require early stopping to be disabled.")
 
     if config.phase == "diagnostics" and args.tensorboard_log_steps is None and not args.disable_tensorboard:
-        config.tensorboard_log_steps = base.diagnostic_every_steps if config.backbone == "graphgps" else 1
+        config.tensorboard_log_steps = base.diagnostic_every_steps
 
     for argument, setting in (
         ("learning_rate", "learning_rate"),
-        ("warmup_steps_fraction", "warmup_steps_fraction"),
         ("validate_every_epochs", "validation_every_epochs"),
         ("tensorboard_log_steps", "tensorboard_log_steps"),
         ("timing_warmup_steps", "timing_warmup_steps"),
     ):
         value = getattr(args, argument)
+
         if value is not None:
             setattr(config, setting, value)
 
     city = "synthetic" if config.phase == "smoke" else config.city
-    backbone_suffix = "_graphgps" if config.backbone == "graphgps" else ""
-    config.experiment_base_name = f"city_networks_{city}{backbone_suffix}_{config.method}"
+    config.experiment_base_name = f"city_networks_{city}_graphgps_{config.method}"
 
     if config.experiments_dir is None:
         config.experiments_dir = get_experiments_dir() / "city-networks" / city / config.phase
 
     _quark_overrides(config, args, parser)
     _lsh_overrides(config, args, parser)
+
     if args.isab_num_inducing_points is not None:
         attention = config.reformer_config.config_attention
+
         if config.method != "isab" or attention is None or args.isab_num_inducing_points < 1:
             parser.error("--isab-num-inducing-points requires ISAB and a positive integer.")
+
         attention.isab_num_inducing_points = args.isab_num_inducing_points
 
     _validate_options(config, parser)
-    config.num_warmup_steps = int(config.num_epochs * config.warmup_steps_fraction)
-    if args.warmup_steps is not None:
-        if config.backbone != "graphgps" or not 0 <= args.warmup_steps <= config.num_epochs:
-            parser.error("--warmup-steps requires GraphGPS and a count from zero to the planned number of updates.")
-
-        if config.phase == "comparison" and args.warmup_steps != config.num_warmup_steps:
-            parser.error(f"The GraphGPS comparison uses exactly {config.num_warmup_steps} warmup updates.")
-
-        config.num_warmup_steps = args.warmup_steps
-        config.warmup_steps_fraction = args.warmup_steps / config.num_epochs
+    _set_warmup(config, args, parser)
 
     return config
 
@@ -473,7 +440,7 @@ def set_context_length(*, config: CityExperimentConfig, nodes: int) -> int:
     if nodes < 1 or attention is None:
         raise ValueError("A nonempty graph and attention settings are required.")
 
-    pad_to_chunk = config.backbone == "products" or config.method in ("quark", "lsh")
+    pad_to_chunk = config.method in ("quark", "lsh")
     padded = nodes + (-nodes % attention.attn_chunk_length) if pad_to_chunk else nodes
     config.reformer_config.max_sequence_length = padded
     return padded
@@ -499,7 +466,6 @@ def _effective_config(
     """
     config = cast(CityExperimentConfig, experiment_config)
     city = "synthetic" if config.phase == "smoke" else config.city
-    model_config_key = "graphgps_config" if config.backbone == "graphgps" else "reformer_config"
 
     return {
         "dataset_name": "city-networks",
@@ -527,7 +493,7 @@ def _effective_config(
         "device": config.device_name,
         "log_to_tensorboard": config.log_to_tensorboard_global,
         "tensorboard_log_steps": config.tensorboard_log_steps,
-        model_config_key: config.reformer_config,
+        "graphgps_config": config.reformer_config,
         **protocol_settings(config),
     }
 
@@ -580,10 +546,6 @@ def main() -> None:
         )
     else:
         graph = load_city_network(city=config.city)
-
-    if config.random_walk_pe:
-        cache_dir = random_walk_cache_dir() if graph.split_source == "released" else None
-        graph = append_random_walk_encoding(graph, cache_dir=cache_dir)
 
     set_context_length(config=config, nodes=graph.features.shape[0])
 

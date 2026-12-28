@@ -40,7 +40,7 @@ def _model(method: str, nodes: int, *options: str) -> CityGraphGPS:
     assert encoder.config_attention is not None
     encoder.config_attention.attn_head_size = 16
     runner.set_context_length(config=config, nodes=nodes)
-    return cast(CityGraphGPS, training._build_model(config, in_channels=37))
+    return training._build_model(config, in_channels=37)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -184,7 +184,6 @@ def test_graphgps_training_is_independent_of_held_out_labels() -> None:
                     targets=train,
                     optimizer=optimizer,
                     scheduler=None,
-                    grad_clip_norm=None,
                     record_diagnostics=False,
                     offload_saved_tensors=True,
                 )

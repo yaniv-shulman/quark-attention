@@ -89,15 +89,15 @@ def _city_protocol_signature(
         label: Expected attention method for this run group.
 
     Returns:
-        Split checksum, full context length, comparable padding value, shared protocol,
-        device type, and GPU name. GraphGPS uses None for comparable padding after
-        validating the method's recorded padded context length.
+        Split checksum, full context length, shared protocol, device type, and GPU name.
+        The method's padded length is validated separately.
 
     Raises:
         ValueError: If the run is not a comparable full-graph result, lacks provenance,
             or has inconsistent GraphGPS padding.
     """
     identity = f"{label} seed {run.get('seed')}"
+
     if (
         run.get("dataset") != "city-networks"
         or run.get("city") != city
@@ -118,28 +118,30 @@ def _city_protocol_signature(
     if split is None or not isinstance(protocol, dict):
         raise ValueError(f"{identity} lacks City-Networks split or protocol provenance.")
 
-    if protocol.get("backbone") == "graphgps":
-        chunk = protocol.get("chunk_length")
+    if protocol.get("backbone") != "graphgps":
+        raise ValueError(f"{identity} must use the GraphGPS backbone.")
 
-        if not isinstance(nodes, int) or nodes < 1 or not isinstance(chunk, int) or chunk < 1:
-            raise ValueError(f"{identity} lacks GraphGPS context or chunk length.")
+    chunk = protocol.get("chunk_length")
 
-        expected = nodes + (-nodes % chunk) if label in ("quark", "lsh") else nodes
+    if not isinstance(nodes, int) or nodes < 1 or not isinstance(chunk, int) or chunk < 1:
+        raise ValueError(f"{identity} lacks GraphGPS context or chunk length.")
 
-        if padded != expected:
-            raise ValueError(f"{identity} has inconsistent GraphGPS padding for its full-graph context.")
-        # GraphGPS gives every method the same nodes. Only chunked operators have internal padding.
-        padded = None
+    expected = nodes + (-nodes % chunk) if label in ("quark", "lsh") else nodes
+
+    if padded != expected:
+        raise ValueError(f"{identity} has inconsistent GraphGPS padding for its full-graph context.")
 
     protocol = protocol.copy()
-    if protocol.get("backbone") == "graphgps" and "warmup_steps" not in protocol and "num_epochs" in protocol:
-        # Older records stored the warmup fraction without the derived step count.
+
+    if "warmup_steps" not in protocol and "num_epochs" in protocol:
         protocol["warmup_steps"] = int(protocol["num_epochs"] * protocol.get("warmup_steps_fraction", 0))
 
     recorded_settings = {key: config[key] for key in protocol if key in config}
     result_settings = {key: protocol[key] for key in recorded_settings}
+
     if recorded_settings != result_settings:
         differences = ", ".join(_setting_differences(result_settings, recorded_settings))
+
         raise ValueError(
             f"{identity} has different shared settings in run_result.json and effective_config.json: {differences}."
         )
@@ -148,7 +150,6 @@ def _city_protocol_signature(
         "dataset_version": config.get("dataset_version"),
         "split_sha256": split,
         "context_nodes": nodes,
-        "padded_context_nodes": padded,
         "protocol": protocol,
         "device": run.get("device"),
         "gpu": run.get("gpu"),
@@ -170,6 +171,7 @@ def _city_effective_config(result_path: Path, *, label: str, seed: int) -> dict[
         ValueError: If the configuration is missing, unreadable or for a different run.
     """
     path = result_path.with_name("effective_config.json")
+
     try:
         config = json.loads(path.read_text())
     except (OSError, ValueError) as error:
@@ -200,6 +202,7 @@ def _city_method_settings(config: Mapping[str, Any], *, label: str, seed: int, p
     """
     model = config.get("graphgps_config", config.get("reformer_config"))
     attention = model.get("config_attention") if isinstance(model, dict) else None
+
     if not isinstance(attention, dict):
         raise ValueError(f"{label} seed {seed} lacks a model attention configuration in effective_config.json.")
 
@@ -208,15 +211,19 @@ def _city_method_settings(config: Mapping[str, Any], *, label: str, seed: int, p
 
     attention = attention.copy()
     features = attention.pop("performer_num_random_features", None)
+
     if label == "performer":
         if features is None:
             # Pre-override artifacts used this width-dependent default.
             width = attention.get("attn_head_size")
+
             if type(width) is not int or width < 1:
                 raise ValueError(
                     f"{label} seed {seed} lacks the head width needed to resolve its random feature count."
                 )
+
             features = max(1, int(width * math.log(width)))
+
         attention["performer_num_random_features"] = features
 
     return {"model": {**model, "config_attention": attention}, "model_parameters": parameters}
@@ -234,14 +241,17 @@ def _setting_differences(before: Mapping[str, Any], after: Mapping[str, Any], pr
         One description per differing setting.
     """
     differences: list[str] = []
+
     for key in sorted(before.keys() | after.keys()):
         path = f"{prefix}{key}"
+
         if key not in before or key not in after:
             left = repr(before[key]) if key in before else "<missing>"
             right = repr(after[key]) if key in after else "<missing>"
             differences.append(f"{path} ({left} vs {right})")
         elif before[key] != after[key]:
             left, right = before[key], after[key]
+
             if isinstance(left, dict) and isinstance(right, dict):
                 differences.extend(_setting_differences(left, right, prefix=f"{path}."))
             else:
@@ -291,21 +301,27 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
         if city is not None:
             method_reference: tuple[int, dict[str, object]] | None = None
             revisions[label] = {}
+
             for path, run in records:
                 seed = run["seed"]
                 config = _city_effective_config(path, label=label, seed=seed)
                 shared = _city_protocol_signature(run, config=config, city=city, label=label)
+
                 method_settings = _city_method_settings(
                     config, label=label, seed=seed, parameters=run.get("model_parameters")
                 )
+
                 revision = config.get("git_commit_sha")
                 revisions[label][str(seed)] = revision if isinstance(revision, str) and len(revision) > 0 else None
 
                 if city_protocol is None:
                     city_protocol = (label, seed, shared)
+
                 reference_label, reference_seed, reference_settings = city_protocol
+
                 if shared != reference_settings:
                     differing = ", ".join(_setting_differences(reference_settings, shared))
+
                     raise ValueError(
                         f"City-Networks results disagree for {reference_label} seed {reference_seed} and "
                         f"{label} seed {seed}: {differing}. Aggregate runs with matching shared settings."
@@ -313,9 +329,12 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
 
                 if method_reference is None:
                     method_reference = (seed, method_settings)
+
                 reference_seed, reference_settings = method_reference
+
                 if method_settings != reference_settings:
                     differing = ", ".join(_setting_differences(reference_settings, method_settings))
+
                     raise ValueError(
                         f"{label} seeds {reference_seed} and {seed} have incompatible settings: {differing}. "
                         "Select runs with matching effective model configurations and parameter counts."
@@ -359,6 +378,7 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
             for label, seeds in revisions.items()
             for seed, revision in seeds.items()
         )
+
         warnings.warn(
             f"City-Networks runs have different source revisions despite matching settings: {provenance}.",
             stacklevel=2,

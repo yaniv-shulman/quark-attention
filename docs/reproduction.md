@@ -13,6 +13,10 @@ use the default `data/` directory. If the base directory is already named
   downloads and processes the node data on first use.
 - **OpenABC-D** uses `data/datasets/raw/openabc-d-ml-ready/1.0/`. Extract
   the outer archive here and leave the per-design graph archives intact.
+- **City-Networks Paris** uses `data/datasets/raw/city-networks/1.0/augmented/`. PyTorch Geometric 2.7.0
+  downloads the augmented graph and released train, validation, and test masks on first use. Road data
+  © OpenStreetMap contributors. [Dataset paper][city-networks], [PyG loader][city-loader],
+  [OpenStreetMap attribution and license][osm].
 
 Use the dataset providers' releases. [MalNetTiny in PyTorch Geometric][malnet],
 [OGBN-Products in Open Graph Benchmark][products], and [OpenABC-D on Zenodo][abc].
@@ -67,6 +71,40 @@ Use `--method` with a comparison suite to rerun a single method.
 `RUN_SET_NAME` sets a name under `$QUA_OUT_DIR/experiments/`.
 Each launcher invocation requires a fresh run directory. Keep partial
 runs and targeted reruns in their own directories to preserve existing results.
+
+### City-Networks Paris
+
+The Paris comparison uses the full 114,127-node graph in GraphGPS. All six methods run seeds 52, 53, and 54
+for 7,000 updates with 100 warmup updates and no early stopping. Validation runs at update 1 and every 100 updates.
+The GraphGPS configurations use a 12-bit QuARK router with fixed uniformity weight 2.25, one LSH hash round
+with 4,096 buckets, and 64 ISAB inducing points. Run on CUDA with sufficient host RAM for saved-tensor offload.
+
+Preview the six commands with `bash experiments/reproduce.sh city-networks-paris --phase comparison --dry-run`.
+To reproduce the comparison and record each method's peak host RSS, run the following.
+
+```bash
+(
+  set -e
+  source ./configure.sh
+  export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+  parent="$QUA_OUT_DIR/experiments/city-networks/paris/comparison"
+  mkdir -p -- "$parent"
+  run_set="$(mktemp -d "$parent/paris-XXXXXX")"
+  for method in quark lsh performer linear_transformer efficient_attention isab; do
+    poetry run /usr/bin/time -f '%M' -o "$run_set/$method.rss-kib" \
+      python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
+      --config "city_networks.city_networks_$method" --city paris \
+      --phase comparison --device cuda --disable-tqdm \
+      --tensorboard-log-steps 0 --experiments-dir "$run_set" --unique-postfix "$method"
+  done
+  poetry run python experiments/summarize_results.py city-networks-paris "$run_set" \
+    --output "$run_set/summary.json"
+)
+```
+
+The summary reports per-seed accuracy at the validation-selected checkpoint, task-score ranges and medians,
+median runtime, and peak GPU allocation. Divide the peak host RSS in each `*.rss-kib` file by 1,048,576 to
+report GiB alongside the GPU peak.
 
 ## Ablations and diagnostic runs
 
@@ -195,3 +233,6 @@ poetry run python paper/scripts/plot_cross_benchmark_scores.py --check
 [malnet]: https://pytorch-geometric.readthedocs.io/en/2.7.0/generated/torch_geometric.datasets.MalNetTiny.html
 [products]: https://ogb.stanford.edu/docs/nodeprop/#ogbn-products
 [pyg]: https://data.pyg.org/whl/torch-2.9.0%2Bcu128.html
+[city-networks]: https://arxiv.org/abs/2503.09008
+[city-loader]: https://pytorch-geometric.readthedocs.io/en/2.7.0/generated/torch_geometric.datasets.CityNetwork.html
+[osm]: https://www.openstreetmap.org/copyright

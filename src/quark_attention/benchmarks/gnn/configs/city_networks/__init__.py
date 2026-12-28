@@ -1,1 +1,1 @@
-"""Full-graph City-Networks Transformer configurations."""
+"""Full-graph City-Networks GraphGPS configurations."""
