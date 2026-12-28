@@ -1,5 +1,6 @@
 """Validate released City-Networks tensor contracts without downloading data."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,19 @@ def _data_from_fixture() -> Data:
         val_mask=val.clone(),
         test_mask=test.clone(),
     )
+
+
+def test_graph_fingerprints_cover_inputs_separately_from_split() -> None:
+    """Detect changes to features, edge order, or labels with a fixed split."""
+    graph = city_data.synthetic_city_graph()
+    assert city_data.synthetic_city_graph().graph_sha256 == graph.graph_sha256
+    for field, change in (
+        ("features", replace(graph, features=graph.features + 1)),
+        ("edges", replace(graph, edges=graph.edges.flip(1))),
+        ("labels", replace(graph, labels=(graph.labels + 1) % city_data.CLASSES)),
+    ):
+        assert change.split_sha256 == graph.split_sha256
+        assert {key for key, digest in change.graph_sha256.items() if digest != graph.graph_sha256[key]} == {field}
 
 
 @pytest.mark.parametrize("city", tuple(city_data.CITY_SIZES))

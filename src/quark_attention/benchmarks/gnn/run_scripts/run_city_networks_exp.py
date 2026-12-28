@@ -25,7 +25,6 @@ from quark_attention.benchmarks.gnn.common.experiment_config import (
     load_experiment_config,
     make_experiment_parser,
 )
-from quark_attention.benchmarks.gnn.common.experiment_persistence import git_commit_sha
 from quark_attention.benchmarks.gnn.common.experiment_series import run_experiment_series
 from quark_attention.benchmarks.gnn.common.run_city_networks import (
     CityExperimentConfig,
@@ -35,9 +34,11 @@ from quark_attention.benchmarks.gnn.common.run_city_networks import (
 )
 from quark_attention.benchmarks.gnn.configs.city_networks import _city_networks_base as base
 from quark_attention.context.context import get_experiments_dir
-from quark_attention.models.transformer.custom_reformer.config import MAX_QUARK_NUM_BITS
+from quark_attention.models.transformer.custom_reformer.config import MAX_QUARK_NUM_BITS, ConfigCustomReformerEncoder
+from quark_attention.utils.git import git_commit_sha, git_worktree_diff_sha256
 
 CITY_PHASES = ("preliminary", "profile", "diagnostics", "comparison", "smoke")
+COMPARISON_METHODS = ("quark", "lsh", "performer", "linear_transformer", "efficient_attention", "isab")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -315,6 +316,40 @@ def _set_warmup(config: CityExperimentConfig, args: argparse.Namespace, parser: 
         config.warmup_steps_fraction = default_fraction
 
 
+def _validate_comparison(
+    config: CityExperimentConfig, default_model: ConfigCustomReformerEncoder, parser: argparse.ArgumentParser
+) -> None:
+    """Require the fixed comparison protocol while allowing individual paper seeds.
+
+    Args:
+        config: Resolved settings for a final comparison run.
+        default_model: Unmodified attention configuration from the selected method module.
+        parser: Parser used to report a protocol override.
+
+    Raises:
+        SystemExit: If the command changes a comparison setting or uses a seed outside the paper series.
+    """
+    if config.seed < base.seed or config.seed + config.num_experiments > base.seed + base.num_experiments:
+        parser.error("Comparison runs must use a subset of seeds 52, 53, and 54.")
+
+    for actual, expected, option in (
+        (config.learning_rate, base.learning_rate, "--learning-rate"),
+        (config.validation_every_epochs, base.validation_every_epochs, "--validate-every-epochs"),
+        (config.timing_warmup_steps, base.timing_warmup_steps, "--timing-warmup-steps"),
+        (config.patience_delta, 0.0, "--patience-delta"),
+        (config.patience_min_epochs, None, "--patience-min-epochs"),
+        (config.patience_min_epoch_fraction, 0.0, "--patience-min-epoch-fraction"),
+        (config.device_name, "cuda", "--device"),
+        (config.offload_saved_tensors, True, "--no-offload-saved-tensors"),
+        (config.log_to_tensorboard_global, True, "--disable-tensorboard"),
+    ):
+        if actual != expected:
+            parser.error(f"Comparison requires the default for {option}. Use --phase preliminary for overrides.")
+
+    if config.reformer_config != default_model:
+        parser.error(f"Comparison requires the default {config.method} attention settings. Use --phase preliminary.")
+
+
 def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentConfig:
     """Load an independent method configuration and validate the CLI choices.
 
@@ -330,9 +365,13 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
     parser = _parser()
     args = parser.parse_args(argv)
     name = args.config if "." in args.config else f"city_networks.{args.config}"
+    prefix = "city_networks.city_networks_"
 
-    if not name.startswith("city_networks.city_networks_"):
+    if not name.startswith(prefix):
         parser.error("Choose a City-Networks attention configuration.")
+
+    if args.phase == "comparison" and name.removeprefix(prefix) not in COMPARISON_METHODS:
+        parser.error("Choose one of the six City-Networks comparison configurations.")
 
     try:
         config = cast(CityExperimentConfig, load_experiment_config(name=name))
@@ -342,6 +381,7 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
 
         parser.error(f"Unknown City-Networks configuration {name!r}.")
 
+    default_model = config.reformer_config
     copy_attention_settings(config=config)
 
     if args.phase == "comparison" and args.num_epochs not in (None, config.num_epochs):
@@ -419,6 +459,9 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
     _validate_options(config, parser)
     _set_warmup(config, args, parser)
 
+    if config.phase == "comparison":
+        _validate_comparison(config, default_model, parser)
+
     return config
 
 
@@ -449,14 +492,18 @@ def set_context_length(*, config: CityExperimentConfig, nodes: int) -> int:
 def _effective_config(
     *,
     graph: CityGraph,
+    git_revision: str | None,
+    git_patch_sha256: str | None,
     experiment_config: ExperimentConfig,
     run_id: int | None = None,
     seed: int | None = None,
 ) -> dict[str, object]:
-    """Record the effective configuration and split provenance for reproduction.
+    """Record the effective configuration and provenance for reproduction.
 
     Args:
         graph: Full graph whose dimensions and split metadata were resolved before training.
+        git_revision: Source commit at series launch, if available.
+        git_patch_sha256: Digest of the tracked source changes at series launch, if available.
         experiment_config: Resolved City-Networks configuration for the series.
         run_id: One-based run identifier, omitted for the series-level record.
         seed: Actual training seed, omitted for the series-level record.
@@ -476,7 +523,9 @@ def _effective_config(
         "phase": config.phase,
         "method": config.method,
         "config_file": config.config_file,
-        "git_commit_sha": git_commit_sha(),
+        "git_commit_sha": git_revision,
+        "git_worktree_diff_sha256": git_patch_sha256,
+        "graph_sha256": graph.graph_sha256,
         "split_source": graph.split_source,
         "split_counts": graph.split_counts,
         "split_sha256": graph.split_sha256,
@@ -552,7 +601,12 @@ def main() -> None:
     run_experiment_series(
         config=config,
         run_experiment=partial(_run, graph=graph),
-        effective_config=partial(_effective_config, graph=graph),
+        effective_config=partial(
+            _effective_config,
+            graph=graph,
+            git_revision=git_commit_sha(),
+            git_patch_sha256=git_worktree_diff_sha256(),
+        ),
         device_name=config.device_name,
     )
 

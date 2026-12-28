@@ -39,6 +39,7 @@ def _write_city_run(
     seed: int,
     attention_overrides: dict[str, Any] | None = None,
     revision: str = "original",
+    patch: str | None = None,
     **overrides: object,
 ) -> Path:
     """Write a synthetic record with the standard City-Networks result schema.
@@ -48,6 +49,7 @@ def _write_city_run(
         seed: Training seed stored in the result.
         attention_overrides: Fields to replace in the per-run attention configuration.
         revision: Source revision recorded for the run.
+        patch: Optional fingerprint of tracked changes in the worktree.
         **overrides: Result fields to replace in the fixture.
 
     Returns:
@@ -100,6 +102,10 @@ def _write_city_run(
         "dataset_version": "1.0",
         "graphgps_config": {"config_attention": attention},
     }
+    if "graph_sha256" in result:
+        config["graph_sha256"] = result["graph_sha256"]
+    if patch is not None:
+        config["git_worktree_diff_sha256"] = patch
     (folder / "effective_config.json").write_text(json.dumps(config))
     return folder
 
@@ -226,3 +232,36 @@ def test_city_summary_requires_per_run_metadata(tmp_path: Path) -> None:
     config_path.rename(folder.parent / config_path.name)
     with pytest.raises(ValueError, match=r"quark seed 54 requires its original per-run effective configuration"):
         summarize(tmp_path, suite="city-networks-paris", labels=("quark",))
+
+
+def test_city_summary_rejects_mixed_graphs(tmp_path: Path) -> None:
+    """Use the same graph across different attention methods."""
+    for method in ("quark", "lsh"):
+        for seed in (52, 53, 54):
+            features = "different-graph" if method == "lsh" and seed == 54 else "x"
+            _write_city_run(tmp_path, seed=seed, method=method, graph_sha256={"features": features})
+
+    with pytest.raises(ValueError, match=r"quark seed 52 and lsh seed 54: graph_sha256"):
+        summarize(tmp_path, suite="city-networks-paris", labels=("quark", "lsh"))
+
+
+def test_city_summary_retains_effective_settings_and_reports_patch_differences(tmp_path: Path) -> None:
+    """Expose reproducibility metadata while comparing results from equivalent settings."""
+    for seed in (52, 53, 54):
+        _write_city_run(
+            tmp_path,
+            seed=seed,
+            graph_sha256={"features": "x"},
+            patch="patch-a" if seed == 52 else "patch-b",
+        )
+
+    with pytest.warns(UserWarning, match="different tracked source patches"):
+        row = summarize(tmp_path, suite="city-networks-paris", labels=("quark",))["quark"]
+    assert row["graph_sha256"] == {"features": "x"}
+    assert row["git_worktree_diff_sha256s"] == {"52": "patch-a", "53": "patch-b", "54": "patch-b"}
+    assert (
+        row["effective_model_config"]
+        == json.loads((tmp_path / "city_networks_paris_quark" / "run_52" / "effective_config.json").read_text())[
+            "graphgps_config"
+        ]
+    )

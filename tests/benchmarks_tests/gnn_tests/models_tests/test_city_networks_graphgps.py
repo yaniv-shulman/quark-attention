@@ -11,8 +11,9 @@ from torch_geometric.data import Data
 
 from quark_attention.benchmarks.gnn.city_networks_data import synthetic_city_graph
 from quark_attention.benchmarks.gnn.common import run_city_networks as training
-from quark_attention.benchmarks.gnn.models.city_networks_graphgps import CityGraphGPS, GraphGPSLayer
+from quark_attention.benchmarks.gnn.models.city_networks_graphgps import CityGraphGPS
 from quark_attention.benchmarks.gnn.run_scripts import run_city_networks_exp as runner
+from quark_attention.models.graph_gps.model import GraphGPSLayer
 from quark_attention.models.transformer.custom_reformer.isab_attention import ISABAttention
 from quark_attention.models.transformer.custom_reformer.model import CustomReformerEncoder
 from quark_attention.models.transformer.custom_reformer.performer_attention import PerformerAttention
@@ -41,6 +42,36 @@ def _model(method: str, nodes: int, *options: str) -> CityGraphGPS:
     encoder.config_attention.attn_head_size = 16
     runner.set_context_length(config=config, nodes=nodes)
     return training._build_model(config, in_channels=37)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_attention_initialization_is_deterministic_and_independent(method: str) -> None:
+    """Rebuild from the same seed without reusing the backbone's random draws."""
+    with torch.random.fork_rng(devices=[]):
+        torch.default_generator.manual_seed(52)
+        model = _model(method, 67)
+        torch.default_generator.manual_seed(52)
+        repeated = _model(method, 67)
+        torch.default_generator.manual_seed(53)
+        different_seed = _model(method, 67)
+
+    torch.testing.assert_close(model.state_dict(), repeated.state_dict(), rtol=0, atol=0, equal_nan=True)
+    assert not torch.equal(model.input_projection.weight, different_seed.input_projection.weight)
+
+    for layer in model.trunk.layers:
+        feed_forward = layer.feed_forward[0].weight.detach()
+        rows, width = feed_forward.shape
+        for parameter in layer.attention.self_attention.parameters():
+            if parameter.ndim == 2 and parameter.shape[0] >= rows and parameter.shape[1] == width:
+                assert not torch.equal(parameter[:rows], feed_forward)
+
+    router = model.trunk.routing_encoder_for_layer(0)
+    if router is not None:
+        projection = next(module for module in router.modules() if isinstance(module, nn.Linear))
+        gcn_weights = model.trunk.layers[0].convolution.lin.weight.detach().flatten()
+        router_blocks = projection.weight.detach().reshape(-1, gcn_weights.numel())
+        correlations = torch.corrcoef(torch.vstack((gcn_weights, router_blocks)))[0, 1:]
+        assert correlations.abs().max().item() < 0.99
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -86,6 +117,7 @@ def test_attention_swap_preserves_shared_parameters_and_processes_every_node(
     with torch.no_grad():
         logits, outputs = model.eval()(data)
     assert logits.shape == (67, 10) and torch.isfinite(logits).all()
+    assert outputs.hidden_states.shape == (67, 16)
     assert outputs.quark_objective_losses == {}
     assert "y" not in data
     expected_shape = (1, 128 if method == "lsh" else 67, 16)

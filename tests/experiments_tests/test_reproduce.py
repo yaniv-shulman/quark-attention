@@ -1,15 +1,29 @@
 """Check the paper experiment launcher commands."""
 
+import json
 import shlex
 import subprocess
+from dataclasses import asdict
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
 from quark_attention.benchmarks.gnn.common.run_city_networks import protocol_settings
-from quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp import get_experiment_config
+from quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp import get_experiment_config, set_context_length
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Full comparison settings from the archived Paris plan.json, excluding paths and run metadata.
+PARIS_MODEL_HASHES = {
+    "quark": "8b1b996cfd7345f9f3938ae5eaae5875e861bc803ff74e12b68cff630f5c8ae9",
+    "lsh": "baf0c18b5c494bb9c5fbf4e82089cdb57326069c5a8ee148b98efe5fc4114c99",
+    "performer": "68ca87662fc357ef4be6a4d360cc9dc2ca99691c442eae2f1958f37451255a11",
+    "linear_transformer": "6f79f64465f2500126a9f6dea53a42b5d5541368397630bd4b04b187246fdff3",
+    "efficient_attention": "4de592eba279fde971c525321e0a634570bebe1a9e1334793823bab83e0b2162",
+    "isab": "c5bf6e393ca96d179d8cc7dbd148da13bc6c31974f9f6746db722928a3049ade",
+}
+PARIS_PROTOCOL_HASH = "17a66a46d7f92053bffe1f1c173680d65e4b81ca58b34321f0322113b837a73d"
 
 
 @pytest.mark.parametrize(
@@ -188,6 +202,49 @@ def test_city_diagnostic_launcher_sets_requested_logging_interval(tmp_path: Path
     assert args[args.index("--tensorboard-log-steps") + 1] == "25"
     assert args[args.index("--phase") + 1] == "diagnostics"
     assert "--disable-tensorboard" not in args
+
+
+@pytest.mark.parametrize("failed_method", ("", "linear_transformer"))
+def test_documented_paris_recipe_matches_the_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_method: str
+) -> None:
+    """Resolve the timed documentation command for each method without starting training."""
+    monkeypatch.setenv("QUA_OUT_DIR", str(tmp_path))
+    monkeypatch.setenv("PARIS_TEST_FAILURE", failed_method)
+    docs = (ROOT / "docs" / "reproduction.md").read_text()
+    paris = docs.split("### City-Networks Paris\n", 1)[1]
+    recipe = paris.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    stub = 'poetry() { printf "%q " "$@"; printf "\\n"; [[ "${*: -1}" != "$PARIS_TEST_FAILURE" ]]; }\n'
+    result = subprocess.run(["bash", "-c", stub + recipe], cwd=ROOT, capture_output=True, text=True, check=False)
+    commands = [shlex.split(line) for line in result.stdout.splitlines()]
+    methods = list(PARIS_MODEL_HASHES)
+    for method, command in zip(methods, commands[:6], strict=True):
+        assert command[:8] == [
+            "run",
+            "/usr/bin/time",
+            "-f",
+            "%M",
+            "-o",
+            command[5],
+            "python",
+            "-m",
+        ]
+        assert Path(command[5]).name == f"{method}.rss-kib"
+        config = get_experiment_config(command[9:])
+        assert config.method == method and config.phase == "comparison"
+        assert config.seed == 52 and config.num_experiments == 3
+        assert config.device_name == "cuda" and config.tensorboard_log_steps == 0
+        set_context_length(config=config, nodes=114_127)
+        model_snapshot = json.dumps(asdict(config.reformer_config), sort_keys=True).encode()
+        protocol_snapshot = json.dumps(protocol_settings(config), sort_keys=True).encode()
+        assert sha256(model_snapshot).hexdigest() == PARIS_MODEL_HASHES[method], method
+        assert sha256(protocol_snapshot).hexdigest() == PARIS_PROTOCOL_HASH
+
+    if len(failed_method) == 0:
+        assert result.returncode == 0 and len(commands) == 7
+        assert commands[6][:4] == ["run", "python", "experiments/summarize_results.py", "city-networks-paris"]
+    else:
+        assert result.returncode == 1 and len(commands) == 6
 
 
 @pytest.mark.parametrize(

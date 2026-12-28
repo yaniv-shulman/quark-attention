@@ -138,6 +138,10 @@ case "${suite}" in
       printf 'GraphGPS comparisons require early stopping to be disabled.\n' >&2
       exit 2
     fi
+    if [[ "${city_phase}" == comparison && -n "${city_epochs}${city_validation}${city_quark_loss_weight}" ]]; then
+      printf 'GraphGPS comparisons use the configured budget, validation cadence, and routing loss.\n' >&2
+      exit 2
+    fi
     epochs="${city_epochs}"
     if [[ (-n "${epochs}" && ! "${epochs}" =~ ^[1-9][0-9]*$) ||
       (-n "${city_validation}" && ! "${city_validation}" =~ ^[1-9][0-9]*$) ]]; then

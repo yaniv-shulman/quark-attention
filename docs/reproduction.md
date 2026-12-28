@@ -74,10 +74,13 @@ runs and targeted reruns in their own directories to preserve existing results.
 
 ### City-Networks Paris
 
-The Paris comparison uses the full 114,127-node graph in GraphGPS. All six methods run seeds 52, 53, and 54
-for 7,000 updates with 100 warmup updates and no early stopping. Validation runs at update 1 and every 100 updates.
-The GraphGPS configurations use a 12-bit QuARK router with fixed uniformity weight 2.25, one LSH hash round
-with 4,096 buckets, and 64 ISAB inducing points. Run on CUDA with sufficient host RAM for saved-tensor offload.
+The Paris comparison uses the full 114,127-node graph and follows the released GraphGPS architecture
+with 16 layers, width 128, and residual dropout 0.2. All six methods run seeds 52, 53, and 54 for
+7,000 updates using AdamW with learning rate 0.0005, weight decay 0.00001, and 100 linear warmup updates.
+Validation runs at update 1 and every 100 updates, with early stopping disabled. QuARK uses a 12-bit
+router, fixed uniformity weight 2.25, and routing-loss weight 0.00213333312. LSH uses one hash round
+and 4,096 buckets, Performer uses 266 random features, and ISAB uses 64 inducing points.
+Run on CUDA with sufficient host RAM for saved-tensor offload.
 
 Preview the six commands with `bash experiments/reproduce.sh city-networks-paris --phase comparison --dry-run`.
 To reproduce the comparison and record each method's peak host RSS, run the following.
@@ -90,21 +93,27 @@ To reproduce the comparison and record each method's peak host RSS, run the foll
   parent="$QUA_OUT_DIR/experiments/city-networks/paris/comparison"
   mkdir -p -- "$parent"
   run_set="$(mktemp -d "$parent/paris-XXXXXX")"
+  failed=0
   for method in quark lsh performer linear_transformer efficient_attention isab; do
-    poetry run /usr/bin/time -f '%M' -o "$run_set/$method.rss-kib" \
+    if ! poetry run /usr/bin/time -f '%M' -o "$run_set/$method.rss-kib" \
       python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
       --config "city_networks.city_networks_$method" --city paris \
       --phase comparison --device cuda --disable-tqdm \
-      --tensorboard-log-steps 0 --experiments-dir "$run_set" --unique-postfix "$method"
+      --tensorboard-log-steps 0 --experiments-dir "$run_set" --unique-postfix "$method"; then
+      failed=1
+    fi
   done
+  if ((failed != 0)); then
+    exit 1
+  fi
   poetry run python experiments/summarize_results.py city-networks-paris "$run_set" \
     --output "$run_set/summary.json"
 )
 ```
 
 The summary reports per-seed accuracy at the validation-selected checkpoint, task-score ranges and medians,
-median runtime, and peak GPU allocation. Divide the peak host RSS in each `*.rss-kib` file by 1,048,576 to
-report GiB alongside the GPU peak.
+and peak GPU allocation. Training time averages all updates within each seed and reports the median across
+seeds. Divide the peak host RSS in each `*.rss-kib` file by 1,048,576 to report GiB alongside the GPU peak.
 
 ## Ablations and diagnostic runs
 

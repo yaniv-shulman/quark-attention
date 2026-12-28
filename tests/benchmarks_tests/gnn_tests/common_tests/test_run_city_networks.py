@@ -86,6 +86,16 @@ def test_controller_interval_and_checkpoint_state(tmp_path: Path) -> None:
         ["--phase", "comparison", "--patience-epochs", "2500"],
         ["--phase", "comparison", "--warmup-steps-fraction", "0"],
         ["--phase", "comparison", "--warmup-steps", "99"],
+        ["--phase", "comparison", "--learning-rate", "0.001"],
+        ["--phase", "comparison", "--validate-every-epochs", "50"],
+        ["--phase", "comparison", "--timing-warmup-steps", "0"],
+        ["--phase", "comparison", "--no-offload-saved-tensors"],
+        ["--phase", "comparison", "--device", "cpu"],
+        ["--phase", "comparison", "--config", "city_networks_custom"],
+        ["--phase", "comparison", "--seed", "54"],
+        ["--phase", "comparison", "--quark-fixed-uniformity-weight", "2.5"],
+        ["--phase", "comparison", "--config", "city_networks_lsh", "--lsh-num-hashes", "2"],
+        ["--phase", "comparison", "--config", "city_networks_isab", "--isab-num-inducing-points", "32"],
         ["--phase", "smoke", "--num-epochs", "5", "--warmup-steps", "6"],
         ["--warmup-steps", "-1"],
         ["--warmup-steps", "100", "--warmup-steps-fraction", "0.01"],
@@ -152,6 +162,59 @@ def test_paris_performer_and_isab_defaults_match_the_paper() -> None:
     isab_attention = isab.reformer_config.config_attention
     assert performer_attention is not None and performer_attention.performer_num_random_features == 266
     assert isab_attention is not None and isab_attention.isab_num_inducing_points == 64
+
+
+def test_paris_comparison_accepts_an_explicit_paper_seed() -> None:
+    """Allow reproducing one seed with explicitly stated matching settings."""
+    config = runner.get_experiment_config(
+        [
+            "--phase",
+            "comparison",
+            "--seed",
+            "54",
+            "--num-experiments",
+            "1",
+            "--learning-rate",
+            "0.0005",
+            "--validate-every-epochs",
+            "100",
+            "--quark-fixed-uniformity-weight",
+            "2.25",
+            "--quark-routing-loss-weight",
+            "0.00213333312",
+        ]
+    )
+    assert config.seed == 54 and config.num_experiments == 1
+
+
+@pytest.mark.parametrize("error_type", (FloatingPointError, torch.cuda.OutOfMemoryError, KeyboardInterrupt))
+def test_city_run_persists_failures_without_a_result(
+    tmp_path: Path, mocker: MockerFixture, error_type: type[BaseException]
+) -> None:
+    """Record the failure and propagate the exception even without a completed run."""
+    graph = synthetic_city_graph()
+    config = runner.get_experiment_config(["--phase", "smoke", "--disable-tensorboard"])
+    runner.set_context_length(config=config, nodes=len(graph.labels))
+    error = error_type("training failure")
+    mocker.patch.object(training, "_fit", side_effect=error)
+
+    with pytest.raises(error_type) as raised:
+        training.run_city_networks_experiment(
+            graph=graph,
+            config=config,
+            experiment_dir=tmp_path,
+            device=torch.device("cpu"),
+            best_model_checkpoint_path=tmp_path / "best.pt",
+        )
+
+    assert raised.value is error
+    failure = json.loads((tmp_path / "failure.json").read_text())
+    assert failure["error_type"] == error_type.__name__ and failure["error"] == "training failure"
+    assert failure["optimizer_steps"] == 0 and failure["stage"] == "construction"
+    assert failure["graph_sha256"] == graph.graph_sha256
+    expected_status = "out_of_memory" if error_type is torch.cuda.OutOfMemoryError else "failed"
+    assert failure["status"] == expected_status
+    assert not (tmp_path / "run_result.json").exists()
 
 
 @pytest.mark.parametrize(("method", "padded_nodes"), [("performer", 67), ("quark", 128), ("lsh", 128)])

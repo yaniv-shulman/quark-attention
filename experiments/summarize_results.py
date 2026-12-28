@@ -146,8 +146,13 @@ def _city_protocol_signature(
             f"{identity} has different shared settings in run_result.json and effective_config.json: {differences}."
         )
 
+    graph_sha256 = config.get("graph_sha256")
+    if graph_sha256 != run.get("graph_sha256"):
+        raise ValueError(f"{identity} has different graph fingerprints in run_result.json and effective_config.json.")
+
     return {
         "dataset_version": config.get("dataset_version"),
+        "graph_sha256": graph_sha256,
         "split_sha256": split,
         "context_nodes": nodes,
         "protocol": protocol,
@@ -283,6 +288,7 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
     city = CITY_SUITES.get(suite)
     city_protocol: tuple[str, int, dict[str, object]] | None = None
     revisions: dict[str, dict[str, str | None]] = {}
+    source_patches: dict[str, dict[str, str | None]] = {}
 
     for label in labels:
         records = _load_results(run_set=run_set, label=label)
@@ -298,9 +304,11 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
         if sorted(run["seed"] for run in runs) != [52, 53, 54]:
             raise ValueError(f"{label} must contain exactly seeds 52, 53, and 54.")
 
+        method_reference: tuple[int, dict[str, object]] | None = None
+
         if city is not None:
-            method_reference: tuple[int, dict[str, object]] | None = None
             revisions[label] = {}
+            source_patches[label] = {}
 
             for path, run in records:
                 seed = run["seed"]
@@ -313,6 +321,8 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
 
                 revision = config.get("git_commit_sha")
                 revisions[label][str(seed)] = revision if isinstance(revision, str) and len(revision) > 0 else None
+                patch = config.get("git_worktree_diff_sha256")
+                source_patches[label][str(seed)] = patch if isinstance(patch, str) and len(patch) > 0 else None
 
                 if city_protocol is None:
                     city_protocol = (label, seed, shared)
@@ -370,6 +380,12 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
             row["context_nodes"] = runs[0]["context_nodes"]
             row["padded_context_nodes"] = runs[0]["padded_context_nodes"]
 
+            if "graph_sha256" in runs[0] and method_reference is not None and city_protocol is not None:
+                row["graph_sha256"] = runs[0]["graph_sha256"]
+                row["git_worktree_diff_sha256s"] = source_patches[label]
+                row["effective_model_config"] = method_reference[1]["model"]
+                row["protocol"] = city_protocol[2]["protocol"]
+
         summary[label] = row
 
     if len({revision for seeds in revisions.values() for revision in seeds.values() if revision is not None}) > 1:
@@ -382,6 +398,11 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
         warnings.warn(
             f"City-Networks runs have different source revisions despite matching settings: {provenance}.",
             stacklevel=2,
+        )
+
+    if len({patch for seeds in source_patches.values() for patch in seeds.values() if patch is not None}) > 1:
+        warnings.warn(
+            "City-Networks runs have different tracked source patches despite matching settings.", stacklevel=2
         )
 
     return summary

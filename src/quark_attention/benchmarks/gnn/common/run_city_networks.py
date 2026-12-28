@@ -578,7 +578,7 @@ def run_city_networks_experiment(
     device: torch.device,
     best_model_checkpoint_path: Path,
 ) -> CityRunResult:
-    """Run one seed and persist metrics, timing, and any GPU OOM failure.
+    """Run one seed and record the stage and error if the run aborts.
 
     Args:
         graph: Validated full CPU graph and immutable split.
@@ -591,14 +591,10 @@ def run_city_networks_experiment(
         Result metadata and metrics in the repository's run-result format.
 
     Raises:
-        torch.cuda.OutOfMemoryError: If CUDA cannot allocate memory. Failure metadata is saved before reraising.
+        Exception: If run setup, training, or evaluation fails.
+        KeyboardInterrupt: If the run is interrupted.
     """
     started = time.perf_counter()
-    properties = torch.cuda.get_device_properties(device) if device.type == "cuda" else None
-
-    if properties is not None:
-        torch.cuda.reset_peak_memory_stats(device)
-
     split_masks_file = "split_masks.pt"
 
     output: CityRunResult = {
@@ -614,13 +610,14 @@ def run_city_networks_experiment(
         "split_seed": graph.split_seed,
         "split_counts": graph.split_counts,
         "split_sha256": graph.split_sha256,
+        "graph_sha256": graph.graph_sha256,
         "split_masks_file": split_masks_file,
         "precision": "fp32",
         "instrumented": config.tensorboard_log_steps > 0,
         "protocol": protocol_settings(config),
         "device": device.type,
-        "gpu": properties.name if properties is not None else None,
-        "gpu_memory_total_mib": properties.total_memory / MIB if properties is not None else None,
+        "gpu": None,
+        "gpu_memory_total_mib": None,
         "torch": str(torch.__version__),
         "torch_geometric": torch_geometric.__version__,
         "cuda": torch.version.cuda,
@@ -630,10 +627,15 @@ def run_city_networks_experiment(
         "optimizer_steps": 0,
     }
 
-    if config.log_to_tensorboard_global:
-        create_summary_writer(tensorboard_logs_dir=experiment_dir / "tensorboard_logs")
-
     try:
+        if device.type == "cuda":
+            properties = torch.cuda.get_device_properties(device)
+            output.update(gpu=properties.name, gpu_memory_total_mib=properties.total_memory / MIB)
+            torch.cuda.reset_peak_memory_stats(device)
+
+        if config.log_to_tensorboard_global:
+            create_summary_writer(tensorboard_logs_dir=experiment_dir / "tensorboard_logs")
+
         with (experiment_dir / "history.jsonl").open("x") as history:
             split_path = experiment_dir / split_masks_file
             temporary_split_path = split_path.with_suffix(".tmp")
@@ -648,17 +650,23 @@ def run_city_networks_experiment(
                 history=history,
                 status=output,
             )
-    except torch.cuda.OutOfMemoryError as error:
-        save_run_result(
-            run_result_path=experiment_dir / "failure.json",
-            result={
-                **output,
-                "status": "out_of_memory",
-                "gpu_memory_peak_allocated_max_mib": _peak_mib(device),
-                "error": str(error),
-            },
-        )
+    except (Exception, KeyboardInterrupt) as error:
+        out_of_memory = isinstance(error, torch.cuda.OutOfMemoryError)
+        failure: CityRunResult = {
+            **output,
+            "seed": torch.initial_seed(),
+            "status": "out_of_memory" if out_of_memory else "failed",
+            "error_type": type(error).__name__,
+            "error": str(error),
+            "wall_time_seconds": time.perf_counter() - started,
+        }
+        if out_of_memory:
+            failure["gpu_memory_peak_allocated_max_mib"] = _peak_mib(device)
 
+        try:
+            save_run_result(run_result_path=experiment_dir / "failure.json", result=failure)
+        except OSError:
+            logger_qa.exception("Could not persist failed City-Networks run in %s", experiment_dir)
         raise
     finally:
         tensorboard_logs.clear()

@@ -1,6 +1,7 @@
 """Load released City-Networks graphs and validate their fixed transductive splits."""
 
 from dataclasses import dataclass
+from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
 from typing import ClassVar
@@ -45,6 +46,19 @@ class CityGraph:
     def split_counts(self) -> dict[str, int]:
         """Return the number of supervised nodes in each mask."""
         return dict(zip(self.split_names, (int(mask.sum()) for mask in self.masks), strict=True))
+
+    @cached_property
+    def graph_sha256(self) -> dict[str, str]:
+        """Return fingerprints of the released-order inputs, including tensor shape and dtype."""
+        fingerprints: dict[str, str] = {}
+
+        for name, tensor in (("features", self.features), ("edges", self.edges), ("labels", self.labels)):
+            array = tensor.detach().contiguous().numpy()
+            digest = sha256(f"{array.shape} {array.dtype.str}\n".encode())
+            digest.update(memoryview(array).cast("B"))
+            fingerprints[name] = digest.hexdigest()
+
+        return fingerprints
 
 
 def city_networks_root() -> Path:
