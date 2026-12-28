@@ -1,11 +1,10 @@
 """City-Networks LSH attention configuration."""
 
-import copy
 from pathlib import Path
 from typing import Any
 
 from quark_attention.benchmarks.gnn.configs.city_networks import _city_networks_base as base
-from quark_attention.models.transformer.custom_reformer.config import (
+from quark_attention.models.attention.config import (
     ConfigAttention,
     ConfigBucketAttention,
     ConfigLshAttention,
@@ -13,7 +12,6 @@ from quark_attention.models.transformer.custom_reformer.config import (
 
 config_file: Path = Path(__file__).resolve()
 method = "lsh"
-reformer_config = copy.deepcopy(base.reformer_config)
 
 config_bucket_attention = ConfigBucketAttention(
     num_chunks_before=base.num_chunks_before,
@@ -29,8 +27,7 @@ config_attention = ConfigAttention(
     config_bucket_attention=config_bucket_attention,
 )
 
-reformer_config.attn_layers = [method] * base.num_hidden_layers
-reformer_config.config_attention = config_attention
+graphgps_config = base.make_graphgps_config(method=method, config_attention=config_attention)
 
 
 def __getattr__(name: str) -> Any:

@@ -2,21 +2,23 @@
 
 import torch
 
+from quark_attention.models.attention.config import ConfigAttention
+from quark_attention.models.graph_gps.config import ConfigGraphGPS
 from quark_attention.models.graph_gps.model import GraphGPSStack
-from quark_attention.models.transformer.custom_reformer.config import ConfigAttention, ConfigCustomReformerEncoder
 
 
 def test_graphgps_stack_preserves_node_and_feature_axes() -> None:
     """Encode a graph directly from projected features and integer edge indices."""
     num_nodes = 13
     hidden_size = 8
-    config = ConfigCustomReformerEncoder(
+    config = ConfigGraphGPS(
         attn_layers=["linear_transformer"] * 2,
         hidden_size=hidden_size,
         feed_forward_size=16,
+        dropout=0.0,
         config_attention=ConfigAttention(attn_head_size=4, num_attn_heads=2, attn_chunk_length=4),
     )
-    stack = GraphGPSStack(config=config, dropout=0.0, chunk_length=4).eval()
+    stack = GraphGPSStack(config=config).eval()
     nodes = torch.arange(num_nodes)
     edges = torch.stack((nodes, (nodes + 1) % num_nodes))
     hidden = torch.arange(num_nodes * hidden_size, dtype=torch.float32).reshape(num_nodes, hidden_size)

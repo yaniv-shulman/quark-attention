@@ -14,14 +14,14 @@ from quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp import get
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Full comparison settings from the archived Paris plan.json, excluding paths and run metadata.
-PARIS_MODEL_HASHES = {
-    "quark": "8b1b996cfd7345f9f3938ae5eaae5875e861bc803ff74e12b68cff630f5c8ae9",
-    "lsh": "baf0c18b5c494bb9c5fbf4e82089cdb57326069c5a8ee148b98efe5fc4114c99",
-    "performer": "68ca87662fc357ef4be6a4d360cc9dc2ca99691c442eae2f1958f37451255a11",
-    "linear_transformer": "6f79f64465f2500126a9f6dea53a42b5d5541368397630bd4b04b187246fdff3",
-    "efficient_attention": "4de592eba279fde971c525321e0a634570bebe1a9e1334793823bab83e0b2162",
-    "isab": "c5bf6e393ca96d179d8cc7dbd148da13bc6c31974f9f6746db722928a3049ade",
+# Fingerprints of the selected Paris attention configurations and shared protocol.
+PARIS_ATTENTION_HASHES = {
+    "quark": "2a939ec5ac43e75871da0020957385da40989c6f0bccc2254fcd91632a47f840",
+    "lsh": "05193520cdf1bf42c420945aecd9c9c2f86e399d87974c9cb82bcef0f8feca2b",
+    "performer": "994b6ddad9112cff195f0852adf3c6b61fa711a939cd7c1fde578007208c8310",
+    "linear_transformer": "95ad7230a7b059ca19e7a0695c9b610e284d588d9bc35fb35b613587cc0c06bc",
+    "efficient_attention": "95ad7230a7b059ca19e7a0695c9b610e284d588d9bc35fb35b613587cc0c06bc",
+    "isab": "1696124db916f9fe485ab9c58fe81151ff929d1221c3b53d19006c5ed499aaa2",
 }
 PARIS_PROTOCOL_HASH = "17a66a46d7f92053bffe1f1c173680d65e4b81ca58b34321f0322113b837a73d"
 
@@ -117,14 +117,14 @@ def test_city_launcher_defaults_to_the_graphgps_protocol(
         assert row[row.index("--phase") + 1] == "preliminary"
         config = get_experiment_config(row[5:])
         assert protocol_settings(config)["backbone"] == "graphgps"
-        assert config.reformer_config.hidden_size == 128
+        assert config.graphgps_config.hidden_size == 128
         assert config.num_epochs == 7_000 and config.num_experiments == 1 and config.seed == 52
         assert config.validation_every_epochs == 100 and config.evaluate_test and config.offload_saved_tensors
         assert config.tensorboard_log_steps == 0 and config.log_to_tensorboard_global
         assert config.patience is None and config.patience_epochs is None
         if config.method == "isab":
-            attention = config.reformer_config.config_attention
-            assert attention is not None and attention.isab_num_inducing_points == 64
+            attention = config.graphgps_config.config_attention
+            assert attention.isab_num_inducing_points == 64
         assert Path(row[row.index("--experiments-dir") + 1]).parent == (
             output / "experiments" / "city-networks" / city / "preliminary"
         )
@@ -159,8 +159,7 @@ def test_city_comparison_uses_the_same_budget_and_warmup_for_all_methods(tmp_pat
         assert config.num_warmup_steps == 100
         assert config.patience is None and config.patience_epochs is None
         assert config.validation_every_epochs == 100 and config.tensorboard_log_steps == 0
-        attention = config.reformer_config.config_attention
-        assert attention is not None
+        attention = config.graphgps_config.config_attention
         if config.method == "isab":
             assert attention.isab_num_inducing_points == 64
         elif config.method == "quark":
@@ -217,7 +216,7 @@ def test_documented_paris_recipe_matches_the_comparison(
     stub = 'poetry() { printf "%q " "$@"; printf "\\n"; [[ "${*: -1}" != "$PARIS_TEST_FAILURE" ]]; }\n'
     result = subprocess.run(["bash", "-c", stub + recipe], cwd=ROOT, capture_output=True, text=True, check=False)
     commands = [shlex.split(line) for line in result.stdout.splitlines()]
-    methods = list(PARIS_MODEL_HASHES)
+    methods = list(PARIS_ATTENTION_HASHES)
     for method, command in zip(methods, commands[:6], strict=True):
         assert command[:8] == [
             "run",
@@ -234,10 +233,12 @@ def test_documented_paris_recipe_matches_the_comparison(
         assert config.method == method and config.phase == "comparison"
         assert config.seed == 52 and config.num_experiments == 3
         assert config.device_name == "cuda" and config.tensorboard_log_steps == 0
-        set_context_length(config=config, nodes=114_127)
-        model_snapshot = json.dumps(asdict(config.reformer_config), sort_keys=True).encode()
+        context_length = set_context_length(config=config, nodes=114_127)
+        assert context_length == (114_176 if method in ("quark", "lsh") else 114_127)
+        assert config.graphgps_config.attn_layers == [method] * 16
+        attention_snapshot = json.dumps(asdict(config.graphgps_config.config_attention), sort_keys=True).encode()
         protocol_snapshot = json.dumps(protocol_settings(config), sort_keys=True).encode()
-        assert sha256(model_snapshot).hexdigest() == PARIS_MODEL_HASHES[method], method
+        assert sha256(attention_snapshot).hexdigest() == PARIS_ATTENTION_HASHES[method], method
         assert sha256(protocol_snapshot).hexdigest() == PARIS_PROTOCOL_HASH
 
     if len(failed_method) == 0:

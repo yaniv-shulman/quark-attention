@@ -7,7 +7,8 @@ from torch import nn
 from torch.nn import functional as F
 from torch_geometric.nn import GCNConv
 
-from quark_attention.models.transformer.custom_reformer.config import ConfigCustomReformerEncoder
+from quark_attention.models.attention.config import ConfigEncoderAttention
+from quark_attention.models.graph_gps.config import ConfigGraphGPS
 from quark_attention.models.transformer.custom_reformer.model import (
     AttentionOutput,
     QuarkRouting,
@@ -22,20 +23,18 @@ class GraphGPSLayer(nn.Module):
     def __init__(
         self,
         *,
-        config: ConfigCustomReformerEncoder,
+        config: ConfigGraphGPS,
+        attention_config: ConfigEncoderAttention,
         layer_id: int,
-        dropout: float,
-        chunk_length: int,
         quark_encoder: nn.Module | None,
         attention_seed: int,
     ) -> None:
         """Initialize the local, global, and feed-forward blocks of one GraphGPS layer.
 
         Args:
-            config: Dimensions and operator settings for global attention.
+            config: Dimensions and dropout for the GraphGPS backbone.
+            attention_config: Encoder settings for the shared global attention wrapper.
             layer_id: Zero-based layer index.
-            dropout: Dropout probability on the local, global, and feed-forward branches.
-            chunk_length: Number of tokens per LSH attention chunk.
             quark_encoder: Router for this layer when it uses QuARK.
             attention_seed: CPU initialization seed for the global attention operator.
         """
@@ -52,7 +51,7 @@ class GraphGPSLayer(nn.Module):
             torch.default_generator.manual_seed(attention_seed)
 
             self.attention = TransformerAttention(
-                config=config,
+                config=attention_config,
                 layer_id=layer_id,
                 quark_encoder=quark_encoder,
                 normalize_input=False,
@@ -66,14 +65,14 @@ class GraphGPSLayer(nn.Module):
         self.feed_forward = nn.Sequential(
             nn.Linear(width, feed_forward_size),
             nn.ReLU(),
-            nn.Dropout(dropout),
+            nn.Dropout(config.dropout),
             nn.Linear(feed_forward_size, width),
-            nn.Dropout(dropout),
+            nn.Dropout(config.dropout),
         )
 
         self.output_norm = nn.BatchNorm1d(width)
-        self.dropout = nn.Dropout(dropout)
-        self.chunk_length = chunk_length
+        self.dropout = nn.Dropout(config.dropout)
+        self.chunk_length = config.config_attention.attn_chunk_length
 
     def _global_update(self, hidden: torch.Tensor, *, collect_controller_metadata: bool) -> torch.Tensor:
         """Apply global attention to one full-graph token sequence.
@@ -133,14 +132,30 @@ class GraphGPSLayer(nn.Module):
 class GraphGPSStack(QuarkRouting):
     """Run the GraphGPS layers and collect any QuARK routing losses."""
 
-    def __init__(self, *, config: ConfigCustomReformerEncoder, dropout: float, chunk_length: int) -> None:
+    def __init__(self, *, config: ConfigGraphGPS) -> None:
         """Build the configured GraphGPS layers and their shared routing state.
 
         Args:
             config: Dimensions and global attention settings for the stack.
-            dropout: Dropout probability on each layer's residual branches.
-            chunk_length: Number of tokens in a chunked attention block.
+
+        Raises:
+            ValueError: If the stack is empty or the attention heads do not span the hidden width.
         """
+        attention = config.config_attention
+
+        if config.num_hidden_layers == 0:
+            raise ValueError("GraphGPS requires at least one layer.")
+
+        if attention.num_attn_heads * attention.attn_head_size != config.hidden_size:
+            raise ValueError("The total GraphGPS attention head width must equal the hidden width.")
+
+        attention_config = ConfigEncoderAttention(
+            attn_layers=config.attn_layers,
+            hidden_size=config.hidden_size,
+            config_attention=attention,
+            max_sequence_length=config.max_sequence_length,
+        )
+
         # Use a local generator to assign separate seeds without advancing the backbone RNG.
         generator = torch.Generator(device="cpu").manual_seed(torch.initial_seed())
         seeds: list[int] = torch.randint(2**32, (1 + config.num_hidden_layers,), generator=generator).tolist()
@@ -148,16 +163,15 @@ class GraphGPSStack(QuarkRouting):
 
         with torch.random.fork_rng(devices=[]):
             torch.default_generator.manual_seed(routing_seed)
-            super().__init__(config=config)
+            super().__init__(config=attention_config)
 
-        self.uses_quark = self._has_quark_layers(config)
+        self.uses_quark = self._has_quark_layers(attention_config)
 
         self.layers = nn.ModuleList(
             GraphGPSLayer(
                 config=config,
+                attention_config=attention_config,
                 layer_id=layer_id,
-                dropout=dropout,
-                chunk_length=chunk_length,
                 quark_encoder=self.routing_encoder_for_layer(layer_id),
                 attention_seed=attention_seed,
             )

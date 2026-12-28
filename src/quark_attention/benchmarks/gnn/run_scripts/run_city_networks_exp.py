@@ -2,6 +2,7 @@
 
 import argparse
 import math
+from copy import deepcopy
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -21,7 +22,6 @@ from quark_attention.benchmarks.gnn.city_networks_data import (
 from quark_attention.benchmarks.gnn.common.experiment_config import (
     ExperimentConfig,
     apply_common_overrides,
-    copy_attention_settings,
     load_experiment_config,
     make_experiment_parser,
 )
@@ -34,7 +34,8 @@ from quark_attention.benchmarks.gnn.common.run_city_networks import (
 )
 from quark_attention.benchmarks.gnn.configs.city_networks import _city_networks_base as base
 from quark_attention.context.context import get_experiments_dir
-from quark_attention.models.transformer.custom_reformer.config import MAX_QUARK_NUM_BITS, ConfigCustomReformerEncoder
+from quark_attention.models.attention.config import MAX_QUARK_NUM_BITS
+from quark_attention.models.graph_gps.config import ConfigGraphGPS
 from quark_attention.utils.git import git_commit_sha, git_worktree_diff_sha256
 
 CITY_PHASES = ("preliminary", "profile", "diagnostics", "comparison", "smoke")
@@ -135,8 +136,8 @@ def _quark_overrides(config: CityExperimentConfig, args: argparse.Namespace, par
     ):
         return
 
-    attention = config.reformer_config.config_attention
-    bucket = attention.config_bucket_attention if attention is not None else None
+    attention = config.graphgps_config.config_attention
+    bucket = attention.config_bucket_attention
     router = bucket.config_quark_attention if bucket is not None else None
 
     if router is None:
@@ -211,8 +212,8 @@ def _lsh_overrides(config: CityExperimentConfig, args: argparse.Namespace, parse
     if factors is None and hashes is None:
         return
 
-    attention = config.reformer_config.config_attention
-    bucket = attention.config_bucket_attention if attention is not None else None
+    attention = config.graphgps_config.config_attention
+    bucket = attention.config_bucket_attention
     lsh = bucket.config_lsh_attention if bucket is not None else None
 
     if config.method != "lsh" or bucket is None or lsh is None:
@@ -317,7 +318,7 @@ def _set_warmup(config: CityExperimentConfig, args: argparse.Namespace, parser: 
 
 
 def _validate_comparison(
-    config: CityExperimentConfig, default_model: ConfigCustomReformerEncoder, parser: argparse.ArgumentParser
+    config: CityExperimentConfig, default_model: ConfigGraphGPS, parser: argparse.ArgumentParser
 ) -> None:
     """Require the fixed comparison protocol while allowing individual paper seeds.
 
@@ -346,7 +347,7 @@ def _validate_comparison(
         if actual != expected:
             parser.error(f"Comparison requires the default for {option}. Use --phase preliminary for overrides.")
 
-    if config.reformer_config != default_model:
+    if config.graphgps_config != default_model:
         parser.error(f"Comparison requires the default {config.method} attention settings. Use --phase preliminary.")
 
 
@@ -381,8 +382,8 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
 
         parser.error(f"Unknown City-Networks configuration {name!r}.")
 
-    default_model = config.reformer_config
-    copy_attention_settings(config=config)
+    default_model = config.graphgps_config
+    config.graphgps_config = deepcopy(default_model)
 
     if args.phase == "comparison" and args.num_epochs not in (None, config.num_epochs):
         parser.error(f"The GraphGPS comparison uses exactly {config.num_epochs} optimizer steps.")
@@ -449,9 +450,9 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> CityExperimentCo
     _lsh_overrides(config, args, parser)
 
     if args.isab_num_inducing_points is not None:
-        attention = config.reformer_config.config_attention
+        attention = config.graphgps_config.config_attention
 
-        if config.method != "isab" or attention is None or args.isab_num_inducing_points < 1:
+        if config.method != "isab" or args.isab_num_inducing_points < 1:
             parser.error("--isab-num-inducing-points requires ISAB and a positive integer.")
 
         attention.isab_num_inducing_points = args.isab_num_inducing_points
@@ -476,16 +477,16 @@ def set_context_length(*, config: CityExperimentConfig, nodes: int) -> int:
         Sequence length after the configured model's chunk padding.
 
     Raises:
-        ValueError: If the graph is empty or attention settings are missing.
+        ValueError: If the graph is empty.
     """
-    attention = config.reformer_config.config_attention
+    attention = config.graphgps_config.config_attention
 
-    if nodes < 1 or attention is None:
-        raise ValueError("A nonempty graph and attention settings are required.")
+    if nodes < 1:
+        raise ValueError("A nonempty graph is required.")
 
     pad_to_chunk = config.method in ("quark", "lsh")
     padded = nodes + (-nodes % attention.attn_chunk_length) if pad_to_chunk else nodes
-    config.reformer_config.max_sequence_length = padded
+    config.graphgps_config.max_sequence_length = padded
     return padded
 
 
@@ -533,7 +534,7 @@ def _effective_config(
         "context_mode": "full_graph",
         "context_nodes": graph.features.shape[0],
         "input_features": graph.features.shape[1],
-        "padded_context_nodes": config.reformer_config.max_sequence_length,
+        "padded_context_nodes": config.graphgps_config.max_sequence_length,
         "seed": config.seed,
         "run_id": run_id,
         "run_seed": seed,
@@ -542,7 +543,7 @@ def _effective_config(
         "device": config.device_name,
         "log_to_tensorboard": config.log_to_tensorboard_global,
         "tensorboard_log_steps": config.tensorboard_log_steps,
-        "graphgps_config": config.reformer_config,
+        "graphgps_config": config.graphgps_config,
         **protocol_settings(config),
     }
 

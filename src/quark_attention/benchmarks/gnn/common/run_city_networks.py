@@ -27,7 +27,7 @@ from quark_attention.benchmarks.gnn.common.run_node_prop import _weighted_quark_
 from quark_attention.benchmarks.gnn.common.train import log_step_to_tensorboard
 from quark_attention.benchmarks.gnn.common.validation import ValidationProgress
 from quark_attention.benchmarks.gnn.models.city_networks_graphgps import CityGraphGPS
-from quark_attention.models.transformer.custom_reformer.config import ConfigCustomReformerEncoder
+from quark_attention.models.graph_gps.config import ConfigGraphGPS
 from quark_attention.models.transformer.custom_reformer.model import ReformerEncoderOutput
 from quark_attention.utils import tensorboard_logger
 from quark_attention.utils.gnn_common import clone_state_dict_to_cpu, resolve_patience_min_epochs
@@ -62,8 +62,7 @@ class CityExperimentConfig(ExperimentConfig):
         timing_warmup_steps: Number of initial optimizer steps omitted from steady-state timing.
         split_seed: Seed for the synthetic split. Released graphs use fixed masks.
         device_name: Explicit compute device, or None for automatic selection.
-        reformer_config: Encoder dimensions and attention settings.
-        graphgps_dropout: Dropout probability on GraphGPS residual branches.
+        graphgps_config: GraphGPS backbone and global attention settings.
         offload_saved_tensors: Whether to store tensors saved for backward in host memory.
         evaluate_test: Whether to evaluate the test split even in phases that normally use only validation.
     """
@@ -80,8 +79,7 @@ class CityExperimentConfig(ExperimentConfig):
     timing_warmup_steps: int
     split_seed: int | None
     device_name: str | None
-    reformer_config: ConfigCustomReformerEncoder
-    graphgps_dropout: float
+    graphgps_config: ConfigGraphGPS
     offload_saved_tensors: bool
     evaluate_test: bool
 
@@ -263,15 +261,9 @@ def protocol_settings(config: CityExperimentConfig) -> dict[str, CityResultScala
 
     Returns:
         Shared architecture, optimization, evaluation, and timing settings for result aggregation.
-
-    Raises:
-        ValueError: If the encoder is missing its attention configuration.
     """
-    model = config.reformer_config
+    model = config.graphgps_config
     attention = model.config_attention
-
-    if attention is None:
-        raise ValueError("City-Networks requires an attention configuration.")
 
     return {
         "num_epochs": config.num_epochs,
@@ -287,11 +279,11 @@ def protocol_settings(config: CityExperimentConfig) -> dict[str, CityResultScala
         "timing_warmup_steps": config.timing_warmup_steps,
         "hidden_size": model.hidden_size,
         "feed_forward_size": model.feed_forward_size,
-        "num_layers": len(model.attn_layers),
+        "num_layers": model.num_hidden_layers,
         "num_heads": attention.num_attn_heads,
         "head_dim": attention.attn_head_size,
         "chunk_length": attention.attn_chunk_length,
-        "trunk_dropout": config.graphgps_dropout,
+        "trunk_dropout": model.dropout,
         "use_batch_norm": True,
         "use_gcn": True,
         "random_walk_pe_steps": 0,
@@ -349,11 +341,10 @@ def _build_model(config: CityExperimentConfig, *, in_channels: int) -> CityGraph
         A node classifier that produces logits for every graph node.
     """
     return CityGraphGPS(
-        config=config.reformer_config,
+        config=config.graphgps_config,
         method=config.method,
         in_channels=in_channels,
         num_classes=CLASSES,
-        dropout=config.graphgps_dropout,
     )
 
 
@@ -605,7 +596,7 @@ def run_city_networks_experiment(
         "context_mode": "full_graph",
         "context_nodes": graph.features.shape[0],
         "input_features": graph.features.shape[1],
-        "padded_context_nodes": config.reformer_config.max_sequence_length,
+        "padded_context_nodes": config.graphgps_config.max_sequence_length,
         "split_source": graph.split_source,
         "split_seed": graph.split_seed,
         "split_counts": graph.split_counts,

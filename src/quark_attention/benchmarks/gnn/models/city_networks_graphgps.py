@@ -10,8 +10,8 @@ import torch
 from torch import nn
 from torch_geometric.data import Data
 
+from quark_attention.models.graph_gps.config import ConfigGraphGPS
 from quark_attention.models.graph_gps.model import GraphGPSStack
-from quark_attention.models.transformer.custom_reformer.config import ConfigCustomReformerEncoder
 from quark_attention.models.transformer.custom_reformer.model import ReformerEncoderOutput
 
 
@@ -21,11 +21,10 @@ class CityGraphGPS(nn.Module):
     def __init__(
         self,
         *,
-        config: ConfigCustomReformerEncoder,
+        config: ConfigGraphGPS,
         method: str,
         in_channels: int,
         num_classes: int,
-        dropout: float,
     ) -> None:
         """Build a full-graph classifier with a common backbone across attention methods.
 
@@ -34,32 +33,19 @@ class CityGraphGPS(nn.Module):
             method: Name of a supported global attention operator.
             in_channels: Number of input features per node.
             num_classes: Number of output logits per node.
-            dropout: Dropout probability on the GraphGPS residual branches.
 
         Raises:
             ValueError: If layers or attention settings do not match the requested method.
         """
         super().__init__()
-        attention = config.config_attention
-
-        if attention is None or config.num_hidden_layers == 0:
-            raise ValueError("GraphGPS requires attention settings and at least one layer.")
-
         if any(name != method for name in config.attn_layers):
             raise ValueError("GraphGPS requires the same global attention operator in every layer.")
 
-        if attention.num_attn_heads * attention.attn_head_size != config.hidden_size:
-            raise ValueError("The total GraphGPS attention head width must equal the hidden width.")
-
-        self.config: ConfigCustomReformerEncoder = config
+        self.config: ConfigGraphGPS = config
         self.attn_type: str = method
         self.input_projection = nn.Linear(in_channels, config.hidden_size)
 
-        self.trunk = GraphGPSStack(
-            config=config,
-            dropout=dropout,
-            chunk_length=attention.attn_chunk_length,
-        )
+        self.trunk = GraphGPSStack(config=config)
 
         self.classifier = nn.Linear(config.hidden_size, num_classes)
 

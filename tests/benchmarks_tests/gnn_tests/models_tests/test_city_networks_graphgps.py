@@ -34,11 +34,10 @@ def _model(method: str, nodes: int, *options: str) -> CityGraphGPS:
         A classifier configured for the synthetic graph's full context.
     """
     config = runner.get_experiment_config(["--config", f"city_networks_{method}", *options])
-    encoder = config.reformer_config
+    encoder = config.graphgps_config
     encoder.attn_layers = encoder.attn_layers[:2]
     encoder.hidden_size = 16
     encoder.feed_forward_size = 32
-    assert encoder.config_attention is not None
     encoder.config_attention.attn_head_size = 16
     runner.set_context_length(config=config, nodes=nodes)
     return training._build_model(config, in_channels=37)

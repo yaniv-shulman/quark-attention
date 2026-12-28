@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from quark_attention.models.transformer.custom_reformer.config import ConfigCustomReformerEncoder
+from quark_attention.models.attention.config import ConfigAttention
+from quark_attention.models.graph_gps.config import ConfigGraphGPS
 
 experiment_base_name = "city_networks"
 experiments_dir: Path | None = None
@@ -31,12 +32,21 @@ validation_every_epochs = 100
 diagnostic_every_steps = 100
 timing_warmup_steps = 1
 
-# The runner sets the sequence length from the loaded full graph.
-reformer_config: ConfigCustomReformerEncoder = ConfigCustomReformerEncoder(
-    attn_layers=[None] * num_hidden_layers,
-    chunk_size_feed_forward=0,
-    feed_forward_size=feed_forward_size,
-    hidden_act="relu",
-    hidden_dropout_prob=attention_dropout,
-    hidden_size=hidden_size,
-)
+
+def make_graphgps_config(*, method: str, config_attention: ConfigAttention) -> ConfigGraphGPS:
+    """Build the common City-Networks backbone for one attention method.
+
+    Args:
+        method: Global attention operator used throughout the backbone.
+        config_attention: Operator settings for the selected method.
+
+    Returns:
+        The GraphGPS configuration before the full graph's context length is known.
+    """
+    return ConfigGraphGPS(
+        attn_layers=[method] * num_hidden_layers,
+        hidden_size=hidden_size,
+        feed_forward_size=feed_forward_size,
+        dropout=graphgps_dropout,
+        config_attention=config_attention,
+    )

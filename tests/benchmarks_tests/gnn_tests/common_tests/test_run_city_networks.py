@@ -132,8 +132,8 @@ def test_graphgps_defaults_match_the_paper() -> None:
     assert settings["learning_rate"] == 0.0005 and settings["weight_decay"] == 1e-5
     assert settings["learning_rate_schedule"] == "linear_warmup_then_constant" and settings["grad_clip_norm"] is None
     assert settings["warmup_steps"] == 100 and settings["warmup_steps_fraction"] == 100 / 7_000
-    attention = config.reformer_config.config_attention
-    assert attention is not None and attention.config_bucket_attention is not None
+    attention = config.graphgps_config.config_attention
+    assert attention.config_bucket_attention is not None
     router = attention.config_bucket_attention.config_quark_attention
     assert router is not None and router.num_bits == 12 and router.share_routing_encoder
     assert not router.quark_auxiliary_detach_samples and not router.attention_bucket_auto_uniformity
@@ -146,8 +146,8 @@ def test_graphgps_defaults_match_the_paper() -> None:
 def test_paris_lsh_defaults_match_the_paper() -> None:
     """Keep Paris at one hash round and 4,096 buckets with adjacent chunks."""
     config = runner.get_experiment_config(["--config", "city_networks_lsh", "--phase", "comparison"])
-    attention = config.reformer_config.config_attention
-    assert attention is not None and attention.config_bucket_attention is not None
+    attention = config.graphgps_config.config_attention
+    assert attention.config_bucket_attention is not None
     bucket = attention.config_bucket_attention
     assert bucket.num_chunks_before == bucket.num_chunks_after == 1
     lsh = bucket.config_lsh_attention
@@ -158,10 +158,10 @@ def test_paris_performer_and_isab_defaults_match_the_paper() -> None:
     """Keep the selected Paris random-feature and inducing-point counts."""
     performer = runner.get_experiment_config(["--config", "city_networks_performer", "--phase", "comparison"])
     isab = runner.get_experiment_config(["--config", "city_networks_isab", "--phase", "comparison"])
-    performer_attention = performer.reformer_config.config_attention
-    isab_attention = isab.reformer_config.config_attention
-    assert performer_attention is not None and performer_attention.performer_num_random_features == 266
-    assert isab_attention is not None and isab_attention.isab_num_inducing_points == 64
+    performer_attention = performer.graphgps_config.config_attention
+    isab_attention = isab.graphgps_config.config_attention
+    assert performer_attention.performer_num_random_features == 266
+    assert isab_attention.isab_num_inducing_points == 64
 
 
 def test_paris_comparison_accepts_an_explicit_paper_seed() -> None:
@@ -255,7 +255,17 @@ def test_graphgps_cli_persists_metrics_checkpoint_and_tensorboard(
     result = json.loads((run / "run_result.json").read_text())
     config = json.loads((run / "effective_config.json").read_text())
     assert result["protocol"]["backbone"] == config["backbone"] == "graphgps"
-    assert config["graphgps_config"]["feed_forward_size"] == config["feed_forward_size"] == 256
+    model_config = config["graphgps_config"]
+    assert set(model_config) == {
+        "attn_layers",
+        "hidden_size",
+        "feed_forward_size",
+        "dropout",
+        "config_attention",
+        "max_sequence_length",
+    }
+    assert model_config["feed_forward_size"] == config["feed_forward_size"] == 256
+    assert model_config["dropout"] == config["trunk_dropout"] == 0.2
     assert result["protocol"]["num_layers"] == config["num_layers"] == 16
     assert result["input_features"] == FEATURES
     assert result["phase"] == "smoke" and result["optimizer_steps"] == 3
@@ -347,7 +357,7 @@ def test_graphgps_comparison_warms_up_then_keeps_learning_rate_constant(tmp_path
     config.offload_saved_tensors = False
     config.validation_every_epochs = 2
     config.num_epochs = 102
-    config.reformer_config.attn_layers = config.reformer_config.attn_layers[:1]
+    config.graphgps_config.attn_layers = config.graphgps_config.attn_layers[:1]
     graph = synthetic_city_graph()
     runner.set_context_length(config=config, nodes=len(graph.labels))
     mocker.patch.object(training, "evaluate", return_value=training.NodeMetrics(1.03, 0.2))
@@ -408,7 +418,7 @@ def test_epoch_patience_stops_between_regular_validation_checks(tmp_path: Path, 
             "--disable-tqdm",
         ]
     )
-    config.reformer_config.attn_layers = config.reformer_config.attn_layers[:1]
+    config.graphgps_config.attn_layers = config.graphgps_config.attn_layers[:1]
     graph = synthetic_city_graph()
     runner.set_context_length(config=config, nodes=len(graph.labels))
     validation = mocker.patch.object(
@@ -435,8 +445,8 @@ def test_quark_routing_loss_override_is_local_to_run() -> None:
     override = runner.get_experiment_config(["--quark-routing-loss-weight", "0.05"])
     default = runner.get_experiment_config([])
     for config, weight in ((override, 0.05), (default, 0.00213333312)):
-        attention = config.reformer_config.config_attention
-        assert attention is not None and attention.config_bucket_attention is not None
+        attention = config.graphgps_config.config_attention
+        assert attention.config_bucket_attention is not None
         router = attention.config_bucket_attention.config_quark_attention
         assert router is not None
         assert router.attention_bucket_routing_loss_weight == weight

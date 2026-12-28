@@ -52,6 +52,12 @@ from torch.autograd.function import Function
 from torch.nn import ModuleList
 from transformers.activations import ACT2FN  # type: ignore[import-untyped]
 
+from quark_attention.models.attention.config import (
+    ConfigAttention,
+    ConfigBucketAttention,
+    ConfigQuarkAttention,
+    EncoderAttentionConfig,
+)
 from quark_attention.models.torch_modules.layers import ChunkFeedForward
 from quark_attention.models.transformer.custom_reformer.efficient_attention import (
     EfficientAttention,
@@ -71,17 +77,12 @@ from quark_attention.models.transformer.custom_reformer.quark_model_diagnostics 
 from quark_attention.utils import tensorboard_logger
 from quark_attention.utils.gnn_common import zero_loss
 
-from .config import (
-    ConfigAttention,
-    ConfigBucketAttention,
-    ConfigCustomReformerEncoder,
-    ConfigQuarkAttention,
-)
+from .config import ConfigCustomReformerEncoder
 from .performer_attention import PerformerAttention
 from .quark_attention import QuarkAttention
 
 
-def _require_attention_config(config: ConfigCustomReformerEncoder) -> ConfigAttention:
+def _require_attention_config(config: EncoderAttentionConfig) -> ConfigAttention:
     """
     Return the required attention config or fail early with a clear error.
 
@@ -516,7 +517,7 @@ class ReformerSelfOutput(nn.Module):
     applies hidden dropout.
     """
 
-    def __init__(self, config: ConfigCustomReformerEncoder, *, projection: nn.Linear | None = None) -> None:
+    def __init__(self, config: EncoderAttentionConfig, *, projection: nn.Linear | None = None) -> None:
         """
         Initialize the attention output projection.
 
@@ -562,7 +563,7 @@ class TransformerAttention(nn.Module):
 
     def __init__(
         self,
-        config: ConfigCustomReformerEncoder,
+        config: EncoderAttentionConfig,
         layer_id: int,
         quark_encoder: Optional[nn.Module],
         *,
@@ -1799,7 +1800,7 @@ class QuarkRouting(nn.Module):
     quark_uniformity_last_update_step: torch.Tensor
 
     @staticmethod
-    def _has_quark_layers(config: ConfigCustomReformerEncoder) -> bool:
+    def _has_quark_layers(config: EncoderAttentionConfig) -> bool:
         """
         Return whether an encoder config requests any QuARK attention layers.
 
@@ -1814,7 +1815,7 @@ class QuarkRouting(nn.Module):
     @classmethod
     def _require_quark_config_if_needed(
         cls,
-        config: ConfigCustomReformerEncoder,
+        config: EncoderAttentionConfig,
         attention_config: ConfigAttention,
     ) -> Optional[ConfigQuarkAttention]:
         """
@@ -1880,7 +1881,7 @@ class QuarkRouting(nn.Module):
     @classmethod
     def _build_quark_encoder(
         cls,
-        config: ConfigCustomReformerEncoder,
+        config: EncoderAttentionConfig,
         attention_config: ConfigAttention,
         quark_config: ConfigQuarkAttention,
     ) -> nn.Module:
@@ -1956,7 +1957,7 @@ class QuarkRouting(nn.Module):
     @classmethod
     def _build_quark_auxiliary_modules(
         cls,
-        config: ConfigCustomReformerEncoder,
+        config: EncoderAttentionConfig,
         attention_config: ConfigAttention,
     ) -> QuarkAuxiliaryModules:
         """
@@ -2025,14 +2026,14 @@ class QuarkRouting(nn.Module):
             layer_encoders=layer_encoders,
         )
 
-    def __init__(self, config: ConfigCustomReformerEncoder) -> None:
+    def __init__(self, config: EncoderAttentionConfig) -> None:
         """Initialize shared or per-layer routers and their controller state.
 
         Args:
             config: Attention types and dimensions for the surrounding model.
         """
         super().__init__()
-        self.config: ConfigCustomReformerEncoder = config
+        self.config: EncoderAttentionConfig = config
         attention_config: ConfigAttention = _require_attention_config(config)
 
         quark_modules: QuarkAuxiliaryModules = self._build_quark_auxiliary_modules(
