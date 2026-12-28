@@ -49,6 +49,7 @@ def run_experiment_series(
     run_experiment: RunExperiment,
     effective_config: EffectiveConfig | None = None,
     public_config: Mapping[str, Any] | None = None,
+    device_name: str | None = None,
 ) -> None:
     """Run consecutive seeds and write per-run and aggregate results.
 
@@ -60,6 +61,10 @@ def run_experiment_series(
         run_experiment: Benchmark-specific function that runs one seed.
         effective_config: Optional serializer for the series and each completed run.
         public_config: Optional configuration values to include in the series log.
+        device_name: Explicit compute device, or automatic CUDA/CPU selection.
+
+    Raises:
+        FileExistsError: If the experiment directory has already been used.
     """
     experiment_name = get_experiment_name(
         experiment_base_name=config.experiment_base_name,
@@ -67,6 +72,16 @@ def run_experiment_series(
     )
     experiment_dir = get_experiment_dir(experiment_name=experiment_name, experiments_dir=config.experiments_dir)
     experiment_dir.mkdir(parents=True, exist_ok=True)
+    collision = f"Experiment directory is already in use: {experiment_dir}. Choose a different --unique-postfix."
+    if next(experiment_dir.iterdir(), None) is not None:
+        raise FileExistsError(collision)
+
+    # Reserve the first run directory before writing metadata, even if another process found the directory empty.
+    try:
+        (experiment_dir / "run_01").mkdir()
+    except FileExistsError as error:
+        raise FileExistsError(collision) from error
+
     shutil.copyfile(config.config_file, experiment_dir / config.config_file.name)
 
     if effective_config is not None:
@@ -79,7 +94,8 @@ def run_experiment_series(
     if public_config is not None:
         logger_qa.info(public_config)
 
-    device_name = "cuda" if torch.cuda.is_available() else "cpu"
+    if device_name is None:
+        device_name = "cuda" if torch.cuda.is_available() else "cpu"
     device = setup_single_device(device_name=device_name, device_id=0)
     if device.type == "cuda":
         torch.cuda.set_device(device)
@@ -88,7 +104,8 @@ def run_experiment_series(
     results: list[dict[str, Any]] = []
     for run_id in range(1, config.num_experiments + 1):
         run_dir = experiment_dir / f"run_{run_id:02d}"
-        run_dir.mkdir(parents=True, exist_ok=True)
+        if run_id > 1:
+            run_dir.mkdir()
         logger_qa.info("\n--- Experiment run %d/%d", run_id, config.num_experiments)
 
         seed = config.seed + run_id - 1

@@ -25,10 +25,7 @@ from quark_attention.benchmarks.gnn.common.experiment_config import (
     load_experiment_config,
     make_experiment_parser,
 )
-from quark_attention.benchmarks.gnn.common.experiment_persistence import (
-    git_commit_sha,
-    save_best_model_checkpoint,
-)
+from quark_attention.benchmarks.gnn.common.experiment_persistence import save_best_model_checkpoint
 from quark_attention.benchmarks.gnn.common.experiment_series import run_experiment_series
 from quark_attention.benchmarks.gnn.common.run_graph_prop import (
     CudaMemoryProbe,
@@ -53,6 +50,7 @@ from quark_attention.benchmarks.gnn.openabc_d_data import (
     metric_dict_for_predictions,
 )
 from quark_attention.utils import tensorboard_logger
+from quark_attention.utils.git import git_commit_sha
 from quark_attention.utils.gnn_common import (
     clone_state_dict_to_cpu,
     require_config_bool,

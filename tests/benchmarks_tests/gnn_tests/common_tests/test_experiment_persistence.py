@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import pandas as pd
 import torch
@@ -41,7 +42,7 @@ def test_save_best_model_checkpoint_writes_state_and_metadata(tmp_path) -> None:
     assert checkpoint["metadata"]["run_dir"] == checkpoint_path.parent.as_posix()
 
 
-def test_save_run_result_writes_json_safe_values(tmp_path) -> None:
+def test_save_run_result_writes_json_safe_values(tmp_path: Path) -> None:
     """Per-run result persistence writes a standalone JSON result file."""
     run_result_path = tmp_path / "run_01" / "run_result.json"
 
@@ -62,6 +63,8 @@ def test_save_run_result_writes_json_safe_values(tmp_path) -> None:
         "run_id": 1,
         "test_acc": 0.800000011920929,
     }
+    assert run_result_path.read_text() == json.dumps(result, indent=2, sort_keys=True) + "\n"
+    assert not run_result_path.with_name("run_result.json.tmp").exists()
 
 
 def test_save_effective_config_writes_dataclasses_and_paths(tmp_path) -> None:

@@ -1,71 +1,11 @@
-import dataclasses
-import json
-import subprocess
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
-import numpy as np
 import pandas as pd
 import torch
 
+from quark_attention.utils.json_io import json_safe, write_json_atomically
 from quark_attention.utils.logs import logger_qa
-
-
-def git_commit_sha() -> Optional[str]:
-    """
-    Return the current Git commit SHA when available.
-
-    Returns:
-        Current `HEAD` commit SHA, or `None` when Git metadata cannot be read.
-    """
-    try:
-        completed = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError):
-        return None
-
-    return completed.stdout.strip()
-
-
-def _json_safe(value: Any) -> Any:
-    """
-    Convert common experiment values to JSON-serializable Python objects.
-
-    Args:
-        value: Arbitrary metric, path, tensor, or nested container.
-
-    Returns:
-        A JSON-serializable representation suitable for metadata files.
-    """
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _json_safe(dataclasses.asdict(value))
-
-    if isinstance(value, Path):
-        return value.as_posix()
-
-    if isinstance(value, torch.Tensor):
-        if value.numel() == 1:
-            return value.detach().cpu().item()
-
-        return value.detach().cpu().tolist()
-
-    if isinstance(value, np.generic):
-        return value.item()
-
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return [_json_safe(item) for item in value]
-
-    return value
 
 
 def _replace_path_atomically(source_path: Path, target_path: Path) -> None:
@@ -96,9 +36,9 @@ def save_best_model_checkpoint(
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path = checkpoint_path.with_name(f"{checkpoint_path.name}.tmp")
 
-    payload: Dict[str, Dict[str, Any]] = {
+    payload = {
         "model_state_dict": dict(model_state_dict),
-        "metadata": _json_safe(metadata or {}),
+        "metadata": json_safe(metadata if metadata is not None else {}),
     }
 
     torch.save(payload, temporary_path)
@@ -118,14 +58,7 @@ def save_run_result(
         run_result_path: Destination JSON path inside the run directory.
         result: Completed run result dictionary.
     """
-    run_result_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path: Path = run_result_path.with_name(f"{run_result_path.name}.tmp")
-
-    with open(temporary_path, "w") as handle:
-        json.dump(_json_safe(result), handle, indent=2, sort_keys=True)
-        handle.write("\n")
-
-    _replace_path_atomically(source_path=temporary_path, target_path=run_result_path)
+    write_json_atomically(path=run_result_path, value=result)
     logger_qa.info("Saved run result JSON to: %s", run_result_path)
 
 
@@ -141,18 +74,7 @@ def save_effective_config(
         effective_config_path: Destination JSON path inside the experiment directory.
         config: Effective configuration values for the run or experiment.
     """
-    effective_config_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path: Path = effective_config_path.with_name(f"{effective_config_path.name}.tmp")
-
-    with open(temporary_path, "w") as handle:
-        json.dump(_json_safe(config), handle, indent=2, sort_keys=True)
-        handle.write("\n")
-
-    _replace_path_atomically(
-        source_path=temporary_path,
-        target_path=effective_config_path,
-    )
-
+    write_json_atomically(path=effective_config_path, value=config)
     logger_qa.info("Saved effective config JSON to: %s", effective_config_path)
 
 

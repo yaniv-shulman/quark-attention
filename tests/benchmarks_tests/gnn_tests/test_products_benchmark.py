@@ -733,6 +733,7 @@ def test_products_model_forward_and_backward_for_attention_types(
         in_channels=data.x.shape[-1],
         num_classes=3,
     )
+    assert isinstance(model.bn, torch.nn.BatchNorm1d)
     logits, encoder_outputs = model(data=data)
     loss = torch.nn.functional.cross_entropy(logits, data.y)
 

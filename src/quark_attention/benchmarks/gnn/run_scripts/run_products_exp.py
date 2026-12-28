@@ -25,14 +25,12 @@ from quark_attention.benchmarks.gnn.common.experiment_config import (
     load_experiment_config,
     make_experiment_parser,
 )
-from quark_attention.benchmarks.gnn.common.experiment_persistence import (
-    git_commit_sha,
-)
 from quark_attention.benchmarks.gnn.common.experiment_series import run_experiment_series
 from quark_attention.benchmarks.gnn.common.run_node_prop import (
     run_single_experiment,
 )
 from quark_attention.benchmarks.gnn.models.products_custom_reformer import NodeReformer
+from quark_attention.utils.git import git_commit_sha
 from quark_attention.utils.gnn_common import (
     log_worker_info,
 )
