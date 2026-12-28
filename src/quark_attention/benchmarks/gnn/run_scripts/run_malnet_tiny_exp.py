@@ -129,17 +129,21 @@ def graph_reformer_malnet_tiny_model_factory(
         encoder = model.reformer_encoder
         settings = encoder.quark_auxiliary_settings
         shared_router = encoder.quark_encoder
+
         if (
             settings is None
             or not settings.detach_samples
             or (shared_router is None and len(encoder.quark_layer_encoders) == 0)
         ):
             raise ValueError("Freezing the routing encoder requires detached QuARK samples.")
+
         if shared_router is not None:
             shared_router.requires_grad_(False)
         else:
             encoder.quark_layer_encoders.requires_grad_(False)
+
         logger_qa.info("QuARK routing encoder is frozen at its random initialization.")
+
     return model.to(device)
 
 
@@ -158,11 +162,13 @@ def get_experiment_config(argv: Sequence[str] | None = None) -> ExperimentConfig
         default_patience=12,
         default_patience_fraction=0.5,
     )
+
     parser.add_argument(
         "--quark-target-utilization",
         type=float,
         help="Override the target of an enabled QuARK uniformity controller.",
     )
+
     args = parser.parse_args(argv)
     cfg = load_experiment_config(name=args.config)
 
@@ -274,6 +280,7 @@ def _make_loaders(
     )
 
     samplers: dict[str, DynamicBatchSampler] = {}
+
     for split in ("train", "valid", "test"):
         is_training = split == "train"
         samplers[split] = DynamicBatchSampler(
@@ -290,10 +297,12 @@ def _make_loaders(
         )
 
     num_workers = require_config_int(experiment_config, "num_workers")
+
     loaders = {
         split: DataLoader(dataset=datasets[split], batch_sampler=sampler, num_workers=num_workers)
         for split, sampler in samplers.items()
     }
+
     return loaders, samplers["train"]
 
 
@@ -399,6 +408,7 @@ def run_single_malnet_tiny_experiment(
         patience_delta=patience_delta,
         patience_min_epochs=patience_min_epochs,
     )
+
     best_model_state: Optional[Dict[str, torch.Tensor]] = None
     memory_probe: CudaMemoryProbe = CudaMemoryProbe(device=device)
     memory_probe.record(label="run_start", step=0)

@@ -94,7 +94,6 @@ class NodeReformer(nn.Module):
             Tuple `(logits, encoder_outputs)` for the sampled seed nodes.
         """
         node_feats: torch.Tensor = self.node_encoder(data.x.to(dtype=torch.float))
-
         updated_node_feats: torch.Tensor = self.conv(node_feats, data.edge_index)
         updated_node_feats = self.bn(updated_node_feats)
         hidden_states: torch.Tensor = torch.nn.functional.gelu(updated_node_feats)

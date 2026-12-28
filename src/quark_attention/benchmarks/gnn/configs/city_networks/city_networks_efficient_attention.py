@@ -1,0 +1,23 @@
+"""City-Networks Efficient Attention configuration."""
+
+from pathlib import Path
+from typing import Any
+
+from quark_attention.benchmarks.gnn.configs.city_networks import _city_networks_base as base
+from quark_attention.models.attention.config import ConfigAttention
+
+config_file: Path = Path(__file__).resolve()
+method = "efficient_attention"
+
+config_attention = ConfigAttention(
+    attn_head_size=base.attention_head_size,
+    attn_chunk_length=base.attn_chunk_length,
+    attn_probs_dropout_prob=base.attention_dropout,
+    num_attn_heads=base.num_attention_heads,
+)
+
+graphgps_config = base.make_graphgps_config(method=method, config_attention=config_attention)
+
+
+def __getattr__(name: str) -> Any:
+    return getattr(base, name)

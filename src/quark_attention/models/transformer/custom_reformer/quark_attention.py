@@ -5,6 +5,12 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from quark_attention.models.attention.config import (
+    ConfigAttention,
+    ConfigBucketAttention,
+    ConfigQuarkAttention,
+    EncoderAttentionConfig,
+)
 from quark_attention.models.torch_modules.layers import ChunkFeedForward
 from quark_attention.models.transformer.custom_reformer.common_attention import (
     EfficientChunkedAttentionMixin,
@@ -13,12 +19,6 @@ from quark_attention.models.transformer.custom_reformer.common_attention import 
     merge_hidden_size_dims,
     reshape_head_mask_for_attention,
     split_hidden_size_dim,
-)
-from quark_attention.models.transformer.custom_reformer.config import (
-    ConfigAttention,
-    ConfigBucketAttention,
-    ConfigCustomReformerEncoder,
-    ConfigQuarkAttention,
 )
 from quark_attention.models.transformer.custom_reformer.quark_diagnostics import (
     record_chunk_summary_residual_gate,
@@ -215,7 +215,7 @@ class QuarkAttention(nn.Module, EfficientChunkedAttentionMixin):
 
     def __init__(
         self,
-        config: ConfigCustomReformerEncoder,
+        config: EncoderAttentionConfig,
         quark_encoder: nn.Module,
         layer_id: int = 0,
     ) -> None:
@@ -244,7 +244,7 @@ class QuarkAttention(nn.Module, EfficientChunkedAttentionMixin):
 
         quark_config: ConfigQuarkAttention = bucket_config.config_quark_attention
 
-        self.config: ConfigCustomReformerEncoder = config
+        self.config: EncoderAttentionConfig = config
         self.attn_type: str = "quark"
 
         self.chunk_length: int = attention_config.attn_chunk_length

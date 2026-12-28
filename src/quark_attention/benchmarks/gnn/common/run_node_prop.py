@@ -50,6 +50,7 @@ from quark_attention.utils.tensorboard_logger import (
     close_and_destroy_summary_writer,
     create_summary_writer,
     tensorboard_logs,
+    write_scalar_summaries,
     write_summaries,
 )
 
@@ -648,20 +649,16 @@ def run_single_experiment(
             validation_epoch_time,
         )
 
-        writer = tensorboard_logger.writer
-
-        if writer is not None:
-            step_or_epoch: str = "step" if validation_kind == "step" else "epoch"
-            summary_step: int = global_step if validation_kind == "step" else epoch
-            writer.add_scalar(f"train/{step_or_epoch}/loss", train_loss, summary_step)
-
-            writer.add_scalar(
-                f"validate/{step_or_epoch}/{evaluator.eval_metric}",
-                valid_metric,
-                summary_step,
-            )
-
-            writer.flush()
+        step_or_epoch: str = "step" if validation_kind == "step" else "epoch"
+        summary_step: int = global_step if validation_kind == "step" else epoch
+        write_scalar_summaries(
+            step=summary_step,
+            scalars={
+                f"train/{step_or_epoch}/loss": train_loss,
+                f"validate/{step_or_epoch}/{evaluator.eval_metric}": valid_metric,
+            },
+            flush=True,
+        )
 
         decision = validation.record(value=valid_metric, epoch=epoch, global_step=global_step, kind=validation_kind)
 

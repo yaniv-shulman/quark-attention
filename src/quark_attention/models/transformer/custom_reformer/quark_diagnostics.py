@@ -182,11 +182,8 @@ def _positive_component_summaries(
     num_heads: int = int(positive_undirected.shape[1])
 
     for row_idx in range(num_rows):
-        valid_indices: list[int] = [
-            int(index.item()) for index in torch.nonzero(valid_mask[row_idx], as_tuple=False).flatten()
-        ]
-
-        valid_token_count: int = len(valid_indices)
+        valid_indices = torch.nonzero(valid_mask[row_idx], as_tuple=True)[0]
+        valid_token_count = valid_indices.numel()
 
         if valid_token_count == 0:
             continue
@@ -207,19 +204,12 @@ def _positive_component_summaries(
                 if left_root != right_root:
                     parent[right_root] = left_root
 
-            for left_position, left_sample_idx in enumerate(valid_indices):
-                for right_position in range(left_position + 1, valid_token_count):
-                    right_sample_idx: int = valid_indices[right_position]
-
-                    if bool(
-                        positive_undirected[
-                            row_idx,
-                            head_idx,
-                            left_sample_idx,
-                            right_sample_idx,
-                        ].item()
-                    ):
-                        _union(left_position, right_position)
+            # Enumerate positive edges in local valid-token order without Python
+            # tensor indexing for every possible sampled pair.
+            eligible = positive_undirected[row_idx, head_idx][valid_indices[:, None], valid_indices[None, :]]
+            pairs = torch.triu(eligible, diagonal=1).nonzero(as_tuple=False).tolist()
+            for left_position, right_position in pairs:
+                _union(left_position, right_position)
 
             component_sizes_by_root: dict[int, int] = {}
 

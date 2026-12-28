@@ -36,7 +36,7 @@ def make_experiment_parser(
     *,
     description: str,
     default_config: str,
-    default_patience: int,
+    default_patience: int | None,
     default_patience_fraction: float,
     config_help: str = "Config module below quark_attention.benchmarks.gnn.configs.",
 ) -> argparse.ArgumentParser:
@@ -45,7 +45,7 @@ def make_experiment_parser(
     Args:
         description: Help text describing the benchmark.
         default_config: Dotted path below the benchmark config package.
-        default_patience: Default early-stopping patience in validation checks.
+        default_patience: Default patience in validation checks, or None to disable early stopping.
         default_patience_fraction: Fraction of epochs before patience counts.
         config_help: Help text for the configuration name.
 
@@ -56,48 +56,59 @@ def make_experiment_parser(
     parser.add_argument("--config", default=default_config, help=config_help)
     parser.add_argument("--num-experiments", type=int, help="Override the number of runs.")
     parser.add_argument("--num-epochs", type=int, help="Override the number of training epochs.")
+
     parser.add_argument(
         "--seed",
         type=int,
         help=("Override the base seed. With --num-experiments 1, use the original run's seed to reproduce that run."),
     )
+
     parser.add_argument(
         "--use-bf16-amp",
         action="store_true",
         help="Enable BF16 autocast/AMP for training forward and loss computation.",
     )
+
     parser.add_argument("--disable-tqdm", action="store_true", help="Disable training and evaluation progress bars.")
     parser.add_argument("--disable-tensorboard", action="store_true", help="Disable TensorBoard logging.")
+
     parser.add_argument(
         "--experiments-dir",
         type=Path,
         help="Optional experiments root directory. Defaults to QUA_OUT_DIR/experiments.",
     )
+
     parser.add_argument("--unique-postfix", help="Use an exact postfix for the experiment directory name.")
+
     parser.add_argument(
         "--patience",
         type=int,
         default=default_patience,
         help="Number of validation checks to tolerate without improvement (default: %(default)s).",
     )
+
     parser.add_argument(
         "--disable-early-stopping",
         action="store_true",
         help="Run all configured epochs without early stopping.",
     )
+
     parser.add_argument(
         "--patience-delta",
         type=float,
         default=DEFAULT_PATIENCE_DELTA,
         help="Validation metric tolerance for checkpoint selection or patience, depending on the benchmark.",
     )
+
     parser.add_argument("--patience-min-epochs", type=int, help="Completed epochs before patience counts.")
+
     parser.add_argument(
         "--patience-min-epoch-fraction",
         type=float,
         default=default_patience_fraction,
         help="Fraction of epochs before patience counts if --patience-min-epochs is omitted (default: %(default)s).",
     )
+
     return parser
 
 
@@ -127,6 +138,7 @@ def apply_common_overrides(*, config: ExperimentConfig, args: argparse.Namespace
     """
     for name in ("num_experiments", "num_epochs", "seed", "unique_postfix"):
         value = getattr(args, name)
+
         if value is not None:
             setattr(config, name, value)
             logger_qa.info("Overriding %s to %s.", name, value)

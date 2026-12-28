@@ -13,6 +13,10 @@ use the default `data/` directory. If the base directory is already named
   downloads and processes the node data on first use.
 - **OpenABC-D** uses `data/datasets/raw/openabc-d-ml-ready/1.0/`. Extract
   the outer archive here and leave the per-design graph archives intact.
+- **City-Networks Paris** uses `data/datasets/raw/city-networks/1.0/augmented/`. PyTorch Geometric 2.7.0
+  downloads the augmented graph and released train, validation, and test masks on first use. Road data
+  © OpenStreetMap contributors. [Dataset paper][city-networks], [PyG loader][city-loader],
+  [OpenStreetMap attribution and license][osm].
 
 Use the dataset providers' releases. [MalNetTiny in PyTorch Geometric][malnet],
 [OGBN-Products in Open Graph Benchmark][products], and [OpenABC-D on Zenodo][abc].
@@ -67,6 +71,54 @@ Use `--method` with a comparison suite to rerun a single method.
 `RUN_SET_NAME` sets a name under `$QUA_OUT_DIR/experiments/`.
 Each launcher invocation requires a fresh run directory. Keep partial
 runs and targeted reruns in their own directories to preserve existing results.
+
+### City-Networks Paris
+
+The Paris comparison uses the full 114,127-node graph and follows the released GraphGPS architecture
+with 16 layers, width 128, and residual dropout 0.2. All six methods run seeds 52, 53, and 54 for
+7,000 updates using AdamW with learning rate 0.0005, weight decay 0.00001, and 100 linear warmup updates.
+Validation runs at update 1 and every 100 updates, with early stopping disabled. QuARK uses a 12-bit
+router, fixed uniformity weight 2.25, and routing-loss weight 0.00213333312. LSH uses one hash round
+and 4,096 buckets, Performer uses 266 random features, and ISAB uses 64 inducing points.
+Run on CUDA with sufficient host RAM for saved-tensor offload.
+
+Preview the six commands with `bash experiments/reproduce.sh city-networks-paris --phase comparison --dry-run`.
+To reproduce the comparison and record each method's peak host RSS, run the following.
+
+```bash
+(
+  set -e
+  source ./configure.sh
+  export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+  parent="$QUA_OUT_DIR/experiments/city-networks/paris/comparison"
+  mkdir -p -- "$parent"
+  run_set="$(mktemp -d "$parent/paris-XXXXXX")"
+  failed=0
+  for method in quark lsh performer linear_transformer efficient_attention isab; do
+    if ! poetry run /usr/bin/time -f '%M' -o "$run_set/$method.rss-kib" \
+      python -m quark_attention.benchmarks.gnn.run_scripts.run_city_networks_exp \
+      --config "city_networks.city_networks_$method" --city paris \
+      --phase comparison --device cuda --disable-tqdm \
+      --tensorboard-log-steps 0 --experiments-dir "$run_set" --unique-postfix "$method"; then
+      failed=1
+    fi
+  done
+  if ((failed != 0)); then
+    exit 1
+  fi
+  poetry run python experiments/summarize_results.py city-networks-paris "$run_set" \
+    --output "$run_set/summary.json"
+)
+```
+
+The summary reports per-seed accuracy at the validation-selected checkpoint, task-score ranges and medians,
+and peak GPU allocation. Training time averages all updates within each seed and reports the median across
+seeds. Divide the peak host RSS in each `*.rss-kib` file by 1,048,576 to report GiB alongside the GPU peak.
+
+To retry a missing Paris seed, use the same method command and `--experiments-dir`, with `--seed 54 --num-experiments 1`
+for seed 54. Choose a fresh `--unique-postfix` ending in an underscore followed by the method name, such as
+`retry_54_quark` for QuARK, and a separate RSS filename. Run the same summary command when every method has one
+completed result for each of seeds 52–54. It collects the results directly from the original and retry directories.
 
 ## Ablations and diagnostic runs
 
@@ -206,3 +258,6 @@ poetry run python paper/scripts/plot_task_metric_ranges.py --check
 [malnet]: https://pytorch-geometric.readthedocs.io/en/2.7.0/generated/torch_geometric.datasets.MalNetTiny.html
 [products]: https://ogb.stanford.edu/docs/nodeprop/#ogbn-products
 [pyg]: https://data.pyg.org/whl/torch-2.9.0%2Bcu128.html
+[city-networks]: https://arxiv.org/abs/2503.09008
+[city-loader]: https://pytorch-geometric.readthedocs.io/en/2.7.0/generated/torch_geometric.datasets.CityNetwork.html
+[osm]: https://www.openstreetmap.org/copyright
