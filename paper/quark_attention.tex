@@ -913,23 +913,25 @@ This research was supported by Fleet Space (\url{https://www.fleet.space}). I gr
 \section{Experimental Details}
 \label{app:experimental-details}
 
-\subsection{Reversible Transformer model and training protocol}
+\subsection{Shared experimental settings}
 \label{app:common-protocol}
+
+The main comparisons use seeds 52, 53, and 54 and one NVIDIA GeForce RTX 5070 Ti with 16 GB of VRAM per run. The reproduction environment uses PyTorch Geometric 2.7.0. We train in FP32 with AdamW and weight decay $10^{-5}$. Validation determines checkpoint selection for the final test evaluation. We report wall-clock runtimes, with validation timed separately and excluded from training time. Peak GPU tensor allocation is the maximum across seeds.
 
 For MalNetTiny, OpenABC-D, and OGBN-Products, the attention encoder uses eight reversible layers, hidden size 128, eight heads, head width 64, feed-forward width 512, GELU activations, and no trunk dropout. The reversible stack carries two hidden streams, giving encoded node states of width 256. For non-causal attention without order-dependent features, dense attention, Performer, Linear Transformer, Efficient Attention, and ISAB are permutation-equivariant operators, whereas the evaluated LSH/Reformer and \quark{} sorted-chunk backends have no such guarantee.
 
 For MalNetTiny and OpenABC-D, node features are mapped by a linear layer, layer normalization, and GELU. Node outputs are mean-pooled and passed to a classifier or regression MLP. Graph edges supply the initial structural features without a parallel message-passing path. A dynamic graph sampler packs examples under a dataset-specific node budget. Training batches are size-sorted before packing to reduce dense-padding waste, with small node-count jitter applied to the sort key and the packed batches shuffled. Validation and test batches use deterministic size-sorted packing.
 
-The three reversible Transformer benchmarks use seeds 52, 53, and 54 and one NVIDIA GeForce RTX 5070 Ti with 16 GB of VRAM per run. Training uses FP32 tensors without mixed-precision autocast. Reported runtimes are elapsed wall-clock times, with validation timed separately and excluded from training time. All use AdamW with weight decay $10^{-5}$, linear warmup over the first 1\% of estimated optimizer steps, cosine learning-rate decay, and gradient clipping at norm 5. The learning rates and baseline sizes are:
+The reversible Transformer benchmarks use linear warmup over the first 1\% of estimated optimizer steps, followed by cosine learning-rate decay, with gradient clipping at norm 5. The table below gives the base learning rates and baseline sizes for all four benchmarks.
 \begin{center}
 \small
-\begin{tabular}{@{}lccc@{}}
+\begin{tabular}{@{}lcccc@{}}
 \toprule
-Setting & MalNetTiny & OpenABC-D & OGBN-Products \\
+Setting & MalNetTiny & OpenABC-D & OGBN-Products & Paris \\
 \midrule
-Learning rate & $3\times10^{-4}$ & $10^{-3}$ & $10^{-3}$ \\
-LSH bucket factors & $128$ & $32\times32$ & $64\times64$ \\
-ISAB inducing points & $64$ & $64$ & $32$ \\
+Learning rate & $3\times10^{-4}$ & $10^{-3}$ & $10^{-3}$ & $5\times10^{-4}$ \\
+LSH bucket factors & $128$ & $32\times32$ & $64\times64$ & $64\times64$ \\
+ISAB inducing points & $64$ & $64$ & $32$ & $64$ \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -965,6 +967,15 @@ The main MalNetTiny comparison compacts node IDs before feature construction. Dy
 \paragraph{Routing ablation settings}
 The gradient and encoder-freezing ablations use the MalNetTiny settings above and global chunk summaries (\cref{app:common-protocol}). Performance runs use the main comparison seeds. Diagnostics use seed 52 and record routing measurements every 20 optimizer steps.
 
+\subsection{OpenABC-D protocol}
+\label{app:openabcd-protocol}
+
+We use the authors' \href{https://zenodo.org/records/6399454}{ML-ready release} (\texttt{OPENABC2\_DATASET}), with 1,500 recipes for each of 42 named source designs. Inputs are the initial (step-0) circuit graphs and recipe vectors. The released synthesis statistics supply the final optimized graph's node count and the delay after technology mapping. We permute the sorted design identifiers in PyTorch with split seed 52 and assign the first 34 designs to training, the next four to validation, and the last four to test (51k, 6k, and 6k examples, respectively). This split is shared across methods and training seeds and holds out design identifiers rather than entire IP families.
+
+OpenABC-D runs use compact topological node encodings, no data augmentation, and synthesis-recipe features concatenated at the graph-level readout. The task loss is MSE on targets standardized with their training-set means and population standard deviations, which are reused for validation and test. Training uses a five-epoch budget. The 140k per-graph node limit does not exclude any record. The dynamic sampler uses a 140k-node batch budget and the same limit on padded dense tokens. Checkpoints are selected by validation every 2000 optimizer steps, with early stopping patience of six validation checks counted after epoch 2.
+
+\quark{} uses six bits per head, routing-loss weight $0.015$, and fixed uniformity weight $0.3$. The held-out test split contains 6k graphs with mean 79k nodes and maximum nearly 140k nodes, compared with 27k train and 33k validation mean nodes.
+
 \subsection{OGBN-Products protocol}
 \label{app:products-protocol}
 
@@ -975,20 +986,11 @@ Each Products batch contains 32 seed nodes and uses three-hop neighbor fanouts $
 \subsection{City-Networks Paris protocol}
 \label{app:paris-protocol}
 
-We load the augmented Paris graph through PyTorch Geometric 2.7.0 and reuse the released masks for all runs. Each undirected edge is represented in both directions for message passing. The split contains $11\,412$ training, $11\,412$ validation, and $91\,303$ test nodes. Each GraphGPS layer has parallel GCN and non-causal attention branches, followed by a feed-forward block. The hidden width is 128, with one attention head of width 128, feed-forward width 256, ReLU, batch normalization, and branch dropout of 0.2. We use the released features without additional positional encodings.
+We closely follow the GraphGPS setup of \citet{liang2026citynetworks} for the Paris comparison. We use the released augmented features and masks without extra positional encodings. The split contains $11\,412$ training, $11\,412$ validation, and $91\,303$ test nodes. Each layer combines parallel GCN and non-causal attention branches followed by a feed-forward block, with ReLU, batch normalization, and dropout of 0.2. We use the benchmark paper's default hidden width of 128 with one attention head and a feed-forward width of 256.
 
-Seeds 52, 53, and 54 each run for 7,000 full-graph AdamW updates in FP32 on an NVIDIA GeForce RTX 5070 Ti. The learning rate warms up linearly to $5\times10^{-4}$ over the first 100 updates and remains constant thereafter. Weight decay is $10^{-5}$, with gradient clipping and early stopping disabled. We validate after the first update and every 100 updates, then evaluate test accuracy at the checkpoint with highest validation accuracy. All methods offload tensors saved for backward to the CPU and disable step-level diagnostics during the comparison. Peak GPU memory is the maximum allocated tensor memory across the three seeds. We measure peak host RSS with GNU \texttt{time} over each method's three-seed process.
+We train for 7,000 full-graph updates, warming up linearly for 100 updates and then holding the base learning rate constant (\cref{app:common-protocol}). Gradient clipping and early stopping are disabled. Validation runs after the first update and every 100 updates. We evaluate the test split once after restoring the selected checkpoint. To fit the full graph, all methods offload tensors saved for backward to the CPU. Step-level diagnostics are disabled. Peak host RSS is measured with GNU \texttt{time} over each method's three-seed process.
 
-\quark{} uses a shared 12-bit routing encoder, global chunk summaries, fixed $\lambda_{\mathrm{U}}=2.25$, and $\lambda_{\mathrm{routing}}=0.00213333312$. The auxiliary objective samples 1,024 positions per layer from the full graph and propagates gradients into the attention representations. The collision temperature and routing encoder match \cref{app:common-protocol}. Both \quark{} and LSH use 64-token chunks and one neighboring chunk on each side. LSH uses one hash round with $64\times64$ buckets. Performer uses 266 random features per head, and ISAB uses 64 inducing points.
-
-\subsection{OpenABC-D protocol}
-\label{app:openabcd-protocol}
-
-We use the authors' \href{https://zenodo.org/records/6399454}{ML-ready release} (\texttt{OPENABC2\_DATASET}), with 1,500 recipes for each of 42 named source designs. Inputs are the initial (step-0) circuit graphs and recipe vectors. The released synthesis statistics supply the final optimized graph's node count and the delay after technology mapping. We permute the sorted design identifiers in PyTorch with split seed 52 and assign the first 34 designs to training, the next four to validation, and the last four to test (51k, 6k, and 6k examples, respectively). This split is shared across methods and training seeds and holds out design identifiers rather than entire IP families.
-
-OpenABC-D runs use compact topological node encodings, no data augmentation, and synthesis-recipe features concatenated at the graph-level readout. The task loss is MSE on targets standardized with their training-set means and population standard deviations, which are reused for validation and test. Training uses a five-epoch budget. The 140k per-graph node limit does not exclude any record. The dynamic sampler uses a 140k-node batch budget and the same limit on padded dense tokens. Checkpoints are selected by validation every 2000 optimizer steps, with early stopping patience of six validation checks counted after epoch 2.
-
-\quark{} uses six bits per head, routing-loss weight $0.015$, and fixed uniformity weight $0.3$. The held-out test split contains 6k graphs with mean 79k nodes and maximum nearly 140k nodes, compared with 27k train and 33k validation mean nodes.
+Following the shared routing settings in \cref{app:common-protocol}, \quark{} samples routing positions from the full graph and propagates the auxiliary gradients into the attention representations. It uses 12 routing bits, fixed $\lambda_{\mathrm{U}}=2.25$, and $\lambda_{\mathrm{routing}}\approx 2.13\times10^{-3}$.
 
 \begin{figure}[p]
 \centering
