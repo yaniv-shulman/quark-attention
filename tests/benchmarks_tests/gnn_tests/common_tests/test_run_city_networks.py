@@ -340,19 +340,12 @@ def test_repeated_city_cli_preserves_all_existing_artifacts(tmp_path: Path, monk
 def test_graphgps_comparison_warms_up_then_keeps_learning_rate_constant(tmp_path: Path, mocker: MockerFixture) -> None:
     """Verify learning-rate logging and full-budget execution when validation accuracy ties."""
     config = runner.get_experiment_config(
-        [
-            "--phase",
-            "comparison",
-            "--config",
-            "city_networks_linear_transformer",
-            "--device",
-            "cpu",
-            "--validate-every-epochs",
-            "2",
-            "--disable-tqdm",
-        ]
+        ["--phase", "comparison", "--config", "city_networks_linear_transformer", "--disable-tqdm"]
     )
     assert config.num_warmup_steps == 100
+    config.device_name = "cpu"
+    config.offload_saved_tensors = False
+    config.validation_every_epochs = 2
     config.num_epochs = 102
     config.reformer_config.attn_layers = config.reformer_config.attn_layers[:1]
     graph = synthetic_city_graph()
