@@ -115,6 +115,11 @@ The summary reports per-seed accuracy at the validation-selected checkpoint, tas
 and peak GPU allocation. Training time averages all updates within each seed and reports the median across
 seeds. Divide the peak host RSS in each `*.rss-kib` file by 1,048,576 to report GiB alongside the GPU peak.
 
+To retry a missing Paris seed, use the same method command and `--experiments-dir`, with `--seed 54 --num-experiments 1`
+for seed 54. Choose a fresh `--unique-postfix` ending in an underscore followed by the method name, such as
+`retry_54_quark` for QuARK, and a separate RSS filename. Run the same summary command when every method has one
+completed result for each of seeds 52–54. It collects the results directly from the original and retry directories.
+
 ## Ablations and diagnostic runs
 
 ```bash

@@ -54,27 +54,31 @@ REGRESSION = (
 )
 
 
-def _load_results(run_set: Path, label: str) -> list[tuple[Path, dict[str, Any]]]:
+def _load_results(
+    run_set: Path, label: str, *, allow_multiple_groups: bool = False
+) -> list[tuple[Path, dict[str, Any]]]:
     """
     Read saved seed results for one launcher label.
 
     Args:
         run_set: Directory printed by the experiment launcher.
         label: Run group suffix.
+        allow_multiple_groups: Include completed seeds from separate groups with the same suffix.
 
     Returns:
         Result paths and their saved metrics, ordered by run path.
 
     Raises:
-        ValueError: If the launcher label does not identify exactly one group.
+        ValueError: If no group matches the label or multiple groups match when only one is allowed.
     """
-    groups = list(run_set.glob(f"*_{label}"))
-    groups = [group for group in groups if group.is_dir()]
+    groups = [group for group in run_set.glob(f"*_{label}") if group.is_dir()]
 
-    if len(groups) != 1:
-        raise ValueError(f"Expected one *_{label} directory in {run_set}, found {len(groups)}.")
+    if len(groups) == 0 or (not allow_multiple_groups and len(groups) != 1):
+        expected = "at least one" if allow_multiple_groups else "one"
+        raise ValueError(f"Expected {expected} *_{label} directory in {run_set}, found {len(groups)}.")
 
-    return [(path, json.loads(path.read_text())) for path in sorted(groups[0].glob("run_*/run_result.json"))]
+    paths = sorted(path for group in groups for path in group.glob("run_*/run_result.json"))
+    return [(path, json.loads(path.read_text())) for path in paths]
 
 
 def _city_protocol_signature(
@@ -291,7 +295,21 @@ def summarize(run_set: Path, suite: str, labels: tuple[str, ...]) -> dict[str, d
     source_patches: dict[str, dict[str, str | None]] = {}
 
     for label in labels:
-        records = _load_results(run_set=run_set, label=label)
+        records = _load_results(run_set=run_set, label=label, allow_multiple_groups=city is not None)
+
+        if city is not None:
+            seed_paths: dict[int, Path] = {}
+            for path, run in records:
+                seed = run["seed"]
+                if seed in seed_paths:
+                    raise ValueError(
+                        f"{label} seed {seed} has multiple completed results: {seed_paths[seed]} and {path}. "
+                        "Keep only one completed result per seed in the run set."
+                    )
+                seed_paths[seed] = path
+
+            records.sort(key=lambda record: record[1]["seed"])
+
         runs = [run for _, run in records]
         timed_runs = runs
 

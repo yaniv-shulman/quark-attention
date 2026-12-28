@@ -40,6 +40,7 @@ def _write_city_run(
     attention_overrides: dict[str, Any] | None = None,
     revision: str = "original",
     patch: str | None = None,
+    retry: bool = False,
     **overrides: object,
 ) -> Path:
     """Write a synthetic record with the standard City-Networks result schema.
@@ -50,13 +51,17 @@ def _write_city_run(
         attention_overrides: Fields to replace in the per-run attention configuration.
         revision: Source revision recorded for the run.
         patch: Optional fingerprint of tracked changes in the worktree.
+        retry: Write a one-seed retry in a separate group for this method.
         **overrides: Result fields to replace in the fixture.
 
     Returns:
         Directory containing the per-run result and configuration.
     """
     method = overrides.get("method", "quark")
-    folder = tmp_path / f"city_networks_paris_{method}" / f"run_{seed}"
+    if retry:
+        folder = tmp_path / f"city_networks_paris_retry_{seed}_{method}" / "run_01"
+    else:
+        folder = tmp_path / f"city_networks_paris_{method}" / f"run_{seed}"
     folder.mkdir(parents=True, exist_ok=True)
     result: dict[str, object] = {
         "dataset": "city-networks",
@@ -96,7 +101,7 @@ def _write_city_run(
     config = {
         "method": method,
         "run_seed": seed,
-        "run_id": seed - 51,
+        "run_id": 1 if retry else seed - 51,
         "config_file": f"/checkout-{seed}/config.py",
         "git_commit_sha": revision,
         "dataset_version": "1.0",
@@ -125,6 +130,46 @@ def test_city_summary_keeps_exact_seed_scores_and_timing(tmp_path: Path) -> None
         "53": {"val_acc": 0.53, "test_acc": 0.54},
         "54": {"val_acc": 0.54, "test_acc": 0.55},
     }
+
+
+def test_city_summary_collects_a_completed_seed_from_a_retry_group(tmp_path: Path) -> None:
+    """Fill a missing seed from a separate group while retaining the original failure record."""
+    original = _write_city_run(tmp_path, seed=52).parent
+    _write_city_run(tmp_path, seed=53)
+    failed = original / "run_03"
+    failed.mkdir()
+    (failed / "failure.json").write_text(json.dumps({"seed": 54, "status": "out_of_memory"}))
+
+    with pytest.raises(ValueError, match="must contain exactly seeds 52, 53, and 54"):
+        summarize(tmp_path, suite="city-networks-paris", labels=("quark",))
+
+    _write_city_run(tmp_path, seed=54, retry=True)
+    row = summarize(tmp_path, suite="city-networks-paris", labels=("quark",))["quark"]
+    assert list(row["seeds"]) == ["52", "53", "54"]
+    assert row["test_acc"] == {"min": 0.53, "median": 0.54, "max": 0.55}
+    assert (failed / "failure.json").is_file()
+
+
+def test_city_summary_names_both_completed_runs_for_a_duplicate_seed(tmp_path: Path) -> None:
+    """Report ambiguous results instead of choosing one completion automatically."""
+    for seed in (52, 53, 54):
+        original = _write_city_run(tmp_path, seed=seed)
+    retry = _write_city_run(tmp_path, seed=54, retry=True)
+
+    with pytest.raises(ValueError, match=r"quark seed 54 has multiple completed results") as error:
+        summarize(tmp_path, suite="city-networks-paris", labels=("quark",))
+
+    assert str(original / "run_result.json") in str(error.value)
+    assert str(retry / "run_result.json") in str(error.value)
+
+
+def test_products_summary_requires_one_group_per_method(tmp_path: Path) -> None:
+    """Keep the City-Networks retry discovery scoped to City-Networks."""
+    (tmp_path / "original_quark").mkdir()
+    (tmp_path / "retry_quark").mkdir()
+
+    with pytest.raises(ValueError, match=r"Expected one \*_quark directory"):
+        summarize(tmp_path, suite="products", labels=("quark",))
 
 
 @pytest.mark.parametrize(
@@ -179,9 +224,9 @@ def test_graphgps_summary_compares_same_graph_with_method_specific_padding(tmp_p
 def test_city_summary_rejects_mixed_effective_attention_configs(
     tmp_path: Path, method: str, setting: str, value: object
 ) -> None:
-    """Reject mixed settings even when the shared result protocol agrees."""
+    """Check a retried seed's attention settings against the other seeds."""
     for seed in (52, 53, 54):
-        folder = _write_city_run(tmp_path, seed=seed, method=method)
+        folder = _write_city_run(tmp_path, seed=seed, method=method, retry=seed == 54)
 
     config_path = folder / "effective_config.json"
     config = json.loads(config_path.read_text())
