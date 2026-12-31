@@ -137,7 +137,7 @@ def endpoint_tables(results: Results) -> str:
             "\n"
             r"\cmidrule(lr){2-3}"
             "\n"
-            r"Attention & Val. accuracy & Test accuracy \\",
+            r"Method & Val. accuracy & Test accuracy \\",
             (("City-Networks Paris", accuracy, (4, 4)),),
         ),
         (

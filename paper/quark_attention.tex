@@ -637,7 +637,7 @@ ISAB & 7.98 & 0.420 & 1.201 & 27\,200 & 26\,148 & 90.4 & 216 & 3.56 \\
 \subsection{OGBN-Products results}
 \label{sec:products-results}
 
-LSH gives the strongest validation and test accuracy on Products (\cref{tab:products-main-results}). \quark{} outperforms the tested linear, factorized, random-feature, and inducing-point alternatives in median test accuracy, but does not improve on random hashing in this setting. The advantage of learned routing on the other two benchmarks is therefore not universal.
+LSH gives the strongest validation and test accuracy on Products (\cref{tab:products-main-results}). \quark{} outperforms the tested linear, factorized, random-feature, and inducing-point alternatives in median test accuracy, but does not improve on random hashing in this setting. The advantage of learned routing on MalNetTiny and OpenABC-D is therefore not universal.
 
 \begin{table}[t]
 \centering
@@ -676,7 +676,7 @@ The Linear Transformer shows sharp swings in validation accuracy despite declini
 \setlength{\tabcolsep}{4pt}
 \begin{tabularx}{\linewidth}{@{}Xcccccc@{}}
 \toprule
-Attention & \shortstack{Params (M)\\ $\downarrow$} & \shortstack{Val. acc.\\ $\uparrow$} & \shortstack{Test acc.\\ $\uparrow$} & \shortstack{Train\\s/update $\downarrow$} & \shortstack{Val.\\s/pass $\downarrow$} & \shortstack{Peak memory\\GPU / RSS (GiB)} \\
+Method & \shortstack{Params (M)\\ $\downarrow$} & \shortstack{Val. acc.\\ $\uparrow$} & \shortstack{Test acc.\\ $\uparrow$} & \shortstack{Train\\s/update $\downarrow$} & \shortstack{Val.\\s/pass $\downarrow$} & \shortstack{Peak memory\\GPU / RSS (GiB)} \\
 \midrule
 LSH & 2.13 & 0.4949 & 0.4910 & 3.25 & 0.177 & 1.26 / 45.38 \\
 Performer & 2.39 & 0.4940 & 0.4886 & 3.13 & 0.186 & 1.22 / 38.29 \\
@@ -894,14 +894,14 @@ The teacher geometry differs alongside the routing map. LSH distributes received
 \section{Conclusion}
 \label{sec:conclusion}
 
-Rather than treating sparse attention as a fixed connectivity rule or an approximation to every dense attention score, this work asks whether the relationships that matter to attention can themselves determine a discrete routing structure. \quark{} makes this possible by learning binary partitions from attention-derived supervision: important token pairs are encouraged to share an address, while excess background collisions are discouraged. The resulting partitions are executed as hard sparse attention, with learning taking place through a separate differentiable collision objective. The routing structure is learned jointly with the task model during training, rather than specified in a separate post-training step. In this way, routing can adapt alongside the representations that generate the attention pattern without requiring gradients through discrete assignments.
+\quark{} applies relational compression to sparse attention by learning a discrete partition of the model's attention-induced interaction graph. Its differentiable collision objective encourages attention-important token pairs to share an address and discourages excess background collisions. When routing inputs remain attached, gradients from this objective also shape the representations that determine attention. This allows routing and attention to adapt together during task training, while the forward pass uses hard sparse attention.
 
-The approach achieves the highest median test accuracy on MalNetTiny and the lowest aggregate normalized test error on OpenABC-D, although random-hash LSH remains stronger on OGBN-Products. Within GraphGPS on the full Paris graph, \quark{} achieves the highest median test accuracy (50.38\%). The diagnostic analyses reveal that stronger collision enrichment, higher bucket utilization, or greater preservation of attention-important pairs do not individually guarantee better task performance. The execution ablations likewise demonstrate the computational trade-offs associated with different communication paths. On MalNetTiny, the learned encoder outperforms the frozen random encoder on all three seeds. Detaching the auxiliary routing inputs reduces training time without a consistent change in test accuracy. Together, these findings support learned relational partitioning as a viable approach to sparse attention, where the value of a routing structure depends not only on which relationships it preserves, but also on the attention geometry, downstream task, and cost of executing it.
+\quark{} achieves strong task performance across controlled graph benchmarks. The routing diagnostics highlight that the usefulness of a partition depends on the learned attention geometry and the downstream task.
 
-\clearpage
 \section*{Acknowledgements}
 This research was supported by Fleet Space (\url{https://www.fleet.space}). I gratefully acknowledge my colleagues at Fleet Space for access to infrastructure and for their cooperation, which greatly assisted the research.
 
+\clearpage
 \bibliographystyle{plainnat}
 \bibliography{quark_attention_references}
 
