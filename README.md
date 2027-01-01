@@ -4,7 +4,7 @@
 [![Python 3.12][python-badge]](pyproject.toml)
 [![Lint and tests on main][checks-badge]][checks-workflow]
 
-**Yaniv Shulman** · December 2026 · [Zenodo preprint](https://doi.org/10.5281/zenodo.24714915)
+**Yaniv Shulman** · January 1, 2027 · [Zenodo preprint](https://doi.org/10.5281/zenodo.25859063)
 
 [Paper source](paper/quark_attention.tex) · [Reproduction guide](docs/reproduction.md) · [Citation](#citation)
 
@@ -19,11 +19,12 @@ Alignment encourages pairs with high attention weights to share an address. Log-
 background collisions. The forward pass uses hard bucket-sorted sparse attention, and the auxiliary objective
 supplies the gradients that train the router.
 
-Across three controlled graph benchmarks, QuARK improves median test accuracy on MalNetTiny by 5.0 percentage points
-over the strongest baseline and achieves the lowest aggregate normalized test error on OpenABC-D. The routing
-diagnostics show that stronger collision enrichment, broader bucket use, and greater preservation of high-attention
-pairs are each incomplete predictors of task performance. These findings support learning sparse attention by focusing
-on the token relationships that matter to the downstream task.
+Across four controlled graph benchmarks, QuARK improves median test accuracy on MalNetTiny by 5.0 percentage points
+over the strongest baseline and achieves the lowest aggregate normalized test error on OpenABC-D. On City-Networks
+Paris, QuARK improves median test accuracy by 1.28 percentage points over LSH. The routing diagnostics show that
+stronger collision enrichment, broader bucket use, and greater preservation of high-attention pairs are each incomplete
+predictors of task performance. These findings support learning sparse attention by focusing on the token relationships
+that matter to the downstream task.
 
 This repository provides the PyTorch implementation, experiment and analysis scripts, and the manuscript source.
 
@@ -60,7 +61,8 @@ errors for predicting node count and delay after scaling each by its training-se
 </a>
 
 *The scorecard compares task quality, training time, and peak memory as separate measures. The paper normalizes
-each measure within each dataset and averages across the three datasets. Higher is better on every axis.*
+each measure within each dataset. Task quality averages across four benchmarks. Training and memory efficiency
+average across MalNetTiny, OpenABC-D, and OGBN-Products. Higher is better on every axis.*
 
 ## Reproduce the experiments
 
@@ -81,6 +83,8 @@ bash experiments/reproduce.sh malnet-tiny
 bash experiments/reproduce.sh openabc-d
 bash experiments/reproduce.sh products
 ```
+
+For the full-graph comparison, see the [City-Networks Paris instructions](docs/reproduction.md#city-networks-paris).
 
 The main comparisons run full training jobs. The launcher also provides `malnet-ablations`, `malnet-router-sharing`,
 `malnet-diagnostics`, and `products-diagnostics`. The reproduction guide covers dataset setup, single-method reruns,
@@ -124,19 +128,19 @@ Development conventions and pull request guidance are in the [contributing guide
 
 For the implementation and experiment code, use the software citation in [CITATION.cff](CITATION.cff).
 
-For the paper, use the following reference to the [Zenodo preprint](https://doi.org/10.5281/zenodo.24714915).
+For the paper, use the following reference to the [Zenodo preprint](https://doi.org/10.5281/zenodo.25859063).
 
 ```bibtex
-@misc{shulman_2026_24714915,
+@misc{shulman_2027_25859063,
   author       = {Shulman, Yaniv},
   title        = {{QuARK Attention}: Learning Quantized {K-Way} Routing
                   for Sparse Transformers},
-  month        = dec,
-  year         = {2026},
+  month        = jan,
+  year         = {2027},
   publisher    = {Zenodo},
-  version      = {1.0},
-  doi          = {10.5281/zenodo.24714915},
-  url          = {https://doi.org/10.5281/zenodo.24714915},
+  version      = {2},
+  doi          = {10.5281/zenodo.25859063},
+  url          = {https://doi.org/10.5281/zenodo.25859063},
 }
 ```
 
