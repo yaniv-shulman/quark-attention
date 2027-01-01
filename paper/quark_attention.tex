@@ -668,8 +668,9 @@ The Paris comparison processes the complete road network in each forward pass (\
 
 \quark{} achieves the highest median validation and test accuracy (\cref{tab:paris-results}). Its median test accuracy exceeds LSH by 1.28 percentage points, and it leads in test accuracy on each matched seed. Relative to LSH, training updates are slower and peak GPU and host memory are higher.
 
-The Linear Transformer shows sharp swings in validation accuracy despite declining training loss. Efficient Attention also shows intermittent training-loss spikes and validation drops. In one run, its training loss rises from 0.12 to 1.47 over 32 updates.
+The Linear Transformer shows sharp swings in validation accuracy despite declining training loss, while Efficient Attention shows intermittent training-loss spikes and validation drops.
 
+\newpage
 \begin{table}[!htbp]
 \centering
 \small
