@@ -1,4 +1,4 @@
-"""Generate the paper scorecard and scatter plots from its three results tables.
+"""Generate the paper scorecard and scatter plots from the main results tables.
 
 Run with ``poetry run python paper/scripts/plot_cross_benchmark_scores.py``.
 Use ``--check`` to verify the saved rows and figure against the current tables.
@@ -10,6 +10,7 @@ import json
 import math
 import re
 from pathlib import Path
+from statistics import fmean
 from typing import Dict, List, Mapping, Sequence, Tuple
 
 import matplotlib
@@ -38,12 +39,13 @@ TABLES = (
         False,
     ),
     ("products", "tab:products-main-results", "Test acc.", "Train s/epoch", True),
+    ("paris", "tab:paris-results", "Test acc.", None, True),
 )
 
 TABLE_FILE = "cross_benchmark_scorecard.tex"
 FIGURE_FILE = "cross_benchmark_scores.png"
 MetricTriple = Tuple[float, float, float]
-BenchmarkResults = Dict[str, Dict[str, MetricTriple]]
+BenchmarkResults = Dict[str, Dict[str, tuple[float, ...]]]
 
 
 def normalize(values: Sequence[float], *, higher_is_better: bool) -> List[float]:
@@ -77,10 +79,10 @@ def read_results(manuscript: Path) -> BenchmarkResults:
     """Read median task metrics, training time, and peak memory from the paper.
 
     Args:
-        manuscript: LaTeX source containing the three named results tables.
+        manuscript: LaTeX source containing the four named results tables.
 
     Returns:
-        Benchmark/method mappings to (task metric, reported training time, peak GiB).
+        Benchmark/method mappings to task metric, training seconds, and peak GiB. Paris has only a task metric.
 
     Raises:
         ValueError: If a table, column, method, or finite numeric value is missing.
@@ -110,20 +112,23 @@ def read_results(manuscript: Path) -> BenchmarkResults:
         if len(rows) != len(METHODS) + 1:
             raise ValueError(f"Expected a header and six method rows in {label}.")
 
-        header = [cell.split(" $")[0] for cell in rows[0]]
+        header = [cell.removeprefix(r"\shortstack{").split(r"\\", 1)[0].split(" $", 1)[0] for cell in rows[0]]
+        columns = (task_column,) if time_column is None else (task_column, time_column, "Peak alloc. GiB")
 
         try:
-            indices = [header.index(column) for column in (task_column, time_column, "Peak alloc. GiB")]
+            indices = [header.index(column) for column in columns]
         except ValueError as error:
             raise ValueError(f"Missing metric column in {label}: {header}") from error
 
-        methods: Dict[str, MetricTriple] = {}
+        methods: Dict[str, tuple[float, ...]] = {}
 
         for row in rows[1:]:
             if len(row) != len(header):
                 raise ValueError(f"Malformed row in {label}: {row}")
 
             method = "QuARK" if row[0].startswith(r"\quark{}") else row[0]
+            if method == "LSH":
+                method = "LSH / Reformer"
 
             if method not in METHODS or method in methods:
                 raise ValueError(f"Unexpected or duplicate method in {label}: {method}")
@@ -143,7 +148,7 @@ def read_results(manuscript: Path) -> BenchmarkResults:
 
                 values.append(value)
 
-            methods[method] = (values[0], values[1], values[2])
+            methods[method] = tuple(values)
 
         results[dataset] = methods
 
@@ -154,41 +159,38 @@ def aggregate_scores(results: BenchmarkResults) -> Dict[str, MetricTriple]:
     """Average independently normalized metrics with equal benchmark weights.
 
     Args:
-        results: All six methods on all three benchmarks, as returned by read_results.
+        results: All six methods on four benchmarks, with resource metrics for benchmarks without offload.
 
     Returns:
         Method mappings to (task quality, training efficiency, memory efficiency).
 
     Raises:
-        ValueError: If any expected benchmark or method is absent or extraneous.
+        ValueError: If a benchmark, method, or metric is missing or extraneous.
     """
     if set(results) != {table[0] for table in TABLES}:
-        raise ValueError("Expected exactly MalNetTiny, OpenABC-D, and Products.")
+        raise ValueError("Expected exactly MalNetTiny, OpenABC-D, Products, and City-Networks Paris.")
 
-    scores: Dict[str, List[List[float]]] = {method: [] for method in METHODS}
+    scores: Dict[str, List[List[float]]] = {method: [[], [], []] for method in METHODS}
 
-    for dataset, _, _, _, task_higher in TABLES:
-        if set(results[dataset]) != set(METHODS):
+    for dataset, _, _, time_column, task_higher in TABLES:
+        methods = results[dataset]
+        if set(methods) != set(METHODS):
             raise ValueError(f"Expected all six methods for {dataset}.")
 
-        columns = [
-            normalize(
-                [results[dataset][method][metric] for method in METHODS],
+        metric_count = 1 if time_column is None else 3
+        if any(len(values) != metric_count for values in methods.values()):
+            raise ValueError(f"Expected {metric_count} metrics per method for {dataset}.")
+
+        for metric in range(metric_count):
+            column = normalize(
+                [methods[method][metric] for method in METHODS],
                 higher_is_better=task_higher if metric == 0 else False,
             )
-            for metric in range(3)
-        ]
-
-        for index, method in enumerate(METHODS):
-            scores[method].append([column[index] for column in columns])
+            for method, value in zip(METHODS, column, strict=True):
+                scores[method][metric].append(value)
 
     return {
-        method: (
-            math.fsum(row[0] for row in rows) / 3,
-            math.fsum(row[1] for row in rows) / 3,
-            math.fsum(row[2] for row in rows) / 3,
-        )
-        for method, rows in scores.items()
+        method: (fmean(task), fmean(training), fmean(memory)) for method, (task, training, memory) in scores.items()
     }
 
 

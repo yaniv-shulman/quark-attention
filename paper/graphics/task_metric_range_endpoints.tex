@@ -36,6 +36,22 @@ ISAB & 0.300--0.487 & 1.069--1.519 & 26\,132--39\,707 & 19\,719--27\,041 \\
 \medskip
 \begin{tabular}{@{}lrr@{}}
 \toprule
+& \multicolumn{2}{c}{City-Networks Paris} \\
+\cmidrule(lr){2-3}
+Method & Val. accuracy & Test accuracy \\
+\midrule
+LSH & 0.4898--0.4952 & 0.4823--0.4926 \\
+Performer & 0.4899--0.4974 & 0.4880--0.4940 \\
+Linear Transformer & 0.3972--0.4387 & 0.3975--0.4441 \\
+Efficient Attention & 0.4488--0.4962 & 0.4437--0.4959 \\
+ISAB & 0.4841--0.4925 & 0.4835--0.4885 \\
+\quark{} & 0.5060--0.5077 & 0.5024--0.5078 \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\begin{tabular}{@{}lrr@{}}
+\toprule
 & \multicolumn{2}{c}{MalNetTiny backend ablation} \\
 \cmidrule(lr){2-3}
 Backend & Val. accuracy & Test accuracy \\

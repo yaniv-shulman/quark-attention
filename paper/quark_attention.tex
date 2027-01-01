@@ -71,7 +71,7 @@
 \ead{yaniv@shulman.info}
 
 \begin{abstract}
-Self-attention flexibly models interactions between tokens but incurs quadratic computational cost, motivating sparse mechanisms that preserve the most useful relationships. We introduce \quark{} Attention, which formulates content-adaptive sparse routing as learning a discrete partition of the model's attention-induced interaction graph. Routing is learned jointly with the Transformer through a differentiable auxiliary objective that shapes both the routing encoder and the representations that determine attention, allowing the routing structure and attention geometry to co-adapt. Sigmoid-relaxed binary addresses define differentiable same-bucket collision probabilities: alignment encourages attention-important token pairs to share an address, while log-uniformity discourages excess background collisions. The forward pass nevertheless uses hard bucket-sorted sparse attention without differentiating through discrete assignments or sorting. Across three controlled graph benchmarks, \quark{} improves median test accuracy on MalNetTiny by 5.0 percentage points over the strongest baseline and achieves the lowest aggregate normalized test error on OpenABC-D. Routing diagnostics reveal that stronger collision enrichment, broader bucket utilization, or greater preservation of attention-important pairs do not individually guarantee better task performance. These findings support learning sparse attention as a relational preservation problem, where routing and attention are jointly shaped by the downstream task.
+Self-attention flexibly models interactions between tokens but incurs quadratic computational cost, motivating sparse mechanisms that preserve the most useful relationships. We introduce \quark{} Attention, which formulates content-adaptive sparse routing as learning a discrete partition of the model's attention-induced interaction graph. Routing is learned jointly with the Transformer through a differentiable auxiliary objective that shapes both the routing encoder and the representations that determine attention, allowing the routing structure and attention geometry to co-adapt. Sigmoid-relaxed binary addresses define differentiable same-bucket collision probabilities: alignment encourages attention-important token pairs to share an address, while log-uniformity discourages excess background collisions. The forward pass nevertheless uses hard bucket-sorted sparse attention without differentiating through discrete assignments or sorting. In controlled comparisons with sparse and approximate attention baselines, \quark{} achieves strong task performance on both inductive and transductive graph benchmarks. Routing diagnostics reveal that stronger collision enrichment, broader bucket utilization, or greater preservation of attention-important pairs do not individually guarantee better task performance. These findings support learning sparse attention as a relational preservation problem, where routing and attention are jointly shaped by the downstream task.
 \end{abstract}
 \end{frontmatter}
 
@@ -93,7 +93,7 @@ The paper makes the following contributions:
     \item We formulate content-adaptive sparse attention as attention-conditioned graph partitioning, with a differentiable training objective for learning useful discrete partitions that are executed as hard sparse attention.
     \item We derive an alignment--uniformity objective in stochastic discrete-routing collision space: relaxed binary addresses induce a complete-code collision kernel, attention supervision aligns important relations, and a Renyi-2-motivated uniform reference controls background collisions.
     \item We implement and evaluate three sparse \quark{} execution variants that trade off local routed attention, global summary communication, and bucket-level aggregation, with different theoretical and practical compute--memory profiles for different constraints.
-    \item We benchmark \quark{} against five sparse or approximate attention baselines on three graph tasks, comparing task quality, runtime, and memory use. Targeted ablations examine routing behavior.
+    \item We benchmark \quark{} against five sparse or approximate attention baselines on inductive and transductive graph tasks, comparing task quality, runtime, and memory use. Targeted ablations examine routing behavior.
 \end{itemize}
 
 
@@ -537,7 +537,8 @@ Graphormer, SAN, and TokenGT demonstrate that global attention can be effective 
 \section{Experiments}
 \label{sec:experiments}
 
-\quark{} is designed as a general-purpose attention mechanism for Transformer architectures across data modalities. We evaluate it here in controlled graph settings rather than as a graph-specific architecture. Graphs provide variable-length contexts without requiring a privileged sequence or grid ordering. Training models from scratch avoids confounding factors associated with pretraining. The \quark{} implementation uses standard sorting and attention primitives without custom fused kernels, so hardware-specific optimizations may improve its practical efficiency. Across MalNetTiny graph classification, OGBN-Products node classification, and OpenABC-D design-holdout regression, we compare task performance and computational cost across representative sparse or approximate attention baselines. Targeted routing diagnostics, controller-target sweeps, and execution-backend ablations further examine the learned partitions and their practical trade-offs. Evaluation is restricted to non-causal graph settings; methods requiring causal decoding, spatial windows, or pretrained key--value caches fall outside the scope of this initial study.
+\quark{} is designed as a general-purpose attention mechanism for Transformer architectures across data modalities. We evaluate it in controlled graph experiments using reversible Transformer encoders and the graph-specific GraphGPS backbone. Graphs provide variable-length contexts without requiring a privileged sequence or grid ordering. Training models from scratch avoids confounding factors associated with pretraining. The \quark{} implementation uses standard sorting and attention primitives without custom fused kernels, so hardware-specific optimizations may improve its practical efficiency. We compare task performance and computational cost on MalNetTiny graph classification, OpenABC-D design-holdout regression, and node classification on OGBN-Products and City-Networks Paris. Targeted routing diagnostics, controller-target sweeps, and execution-backend ablations further examine the learned partitions and their practical trade-offs. Evaluation is restricted to non-causal graph settings; methods requiring causal decoding, spatial windows, or pretrained key--value caches fall outside the scope of this initial study.
+The Paris comparison uses the entire road network as one attention context (\cref{sec:paris-results}).
 The experimental code is available at \href{https://github.com/yaniv-shulman/quark-attention}{\nolinkurl{github.com/yaniv-shulman/quark-attention}}.
 
 \subsection{Datasets and tasks}
@@ -552,6 +553,9 @@ Given a source circuit's initial And-Inverter Graph and a synthesis recipe, we p
 \paragraph{OGBN-Products}
 OGBN-Products is an Amazon product co-purchasing network from the Open Graph Benchmark~\citep{hu2020ogb}. Its single undirected graph has $2.45$M product nodes and $61.86$M edges; nodes use 100-dimensional PCA-reduced bag-of-words product-description features, and the task predicts one of 47 top-level product categories. We use OGB's sales-rank split, which assigns the top 8\% of products to training, the next 2\% to validation, and the remainder to test. The task metric is node-classification accuracy.
 
+\paragraph{City-Networks Paris}
+Paris is a road network with $114\,127$ junctions and $182\,511$ undirected edges~\citep{liang2026citynetworks}. The task predicts one of ten accessibility classes derived from approximate 16-hop local eccentricity. The task is designed to probe long-range dependencies, and the large graph makes global attention computationally demanding. We use the 37-dimensional released node features, which include aggregated edge features, and the fixed 10/10/80 train/validation/test split. Node-classification accuracy is measured on the designated split, with all nodes present in every attention context.
+
 \begin{table}[t]
 \centering
 \fontsize{6}{7.2}\selectfont
@@ -565,16 +569,18 @@ MalNetTiny & Graph classification & Accuracy $\uparrow$ & Degree features + 16-s
 OpenABC-D & Graph regression & Normalized MAE $\downarrow$ & Basic topological encoding & Design-holdout split; three seeds & Train: $27\,398 / 124\,522$\newline Test: $79\,204 / 139\,719$ \\
 \addlinespace[3pt]
 OGBN-Products & Node classification & Accuracy $\uparrow$ & 100-d text features + GCN & Sales-rank split; controller sweep + three-seed comparison & Train: $138\,180 / 157\,025$\newline Test: $81\,693 / 113\,222$ \\
+\addlinespace[3pt]
+\shortstack[l]{City-Networks\\ (Paris)} & Node classification & Accuracy $\uparrow$ & 37-d augmented features + GCN & Released 10/10/80 split; three seeds & Full graph: $114\,127$ \\
 \bottomrule
 \end{tabularx}
-\caption{Controlled graph benchmarks in the study. Context lengths are unpadded nodes per attention input; Products values are approximate.}
+\caption{Controlled graph benchmarks. Context lengths count unpadded nodes per attention input. Products counts are approximate, and the Paris context is fixed across splits.}
 \label{tab:datasets}
 \end{table}
 
 \subsection{Evaluation setup}
 \label{sec:evaluation-setup}
 
-Within each benchmark, all methods are trained from scratch using the same input features, backbone, task head, and training protocol. The attention mechanism and its method-specific parameters are the controlled differences. The baselines are random-hash LSH/Reformer~\citep{kitaev2020reformer}, FAVOR+ Performer~\citep{choromanski2021rethinking}, deterministic ELU+1 Linear Transformer~\citep{katharopoulos2020transformers}, factorized Efficient Attention~\citep{shen2021efficient}, and ISAB~\citep{lee2019set}. Main benchmark tables report median task metrics over three seeds. \Cref{fig:task-metric-ranges} shows the observed ranges, with exact endpoints in \cref{app:task-metric-ranges}. Runtime is reported using the dataset-specific units indicated in each table. Peak memory is the largest allocated GPU memory across runs. In result tables, $\uparrow$ and $\downarrow$ mark metrics where higher or lower values are preferred. Unlabeled diagnostic quantities are descriptive rather than strictly ordered. Model dimensions, optimizer settings, batching, dataset-specific validation protocols, \quark{} routing settings, and diagnostic definitions are given in \cref{app:experimental-details}.
+Within each benchmark, all methods are trained from scratch using the same input features, backbone, task head, and training protocol. The attention mechanism and its method-specific parameters are the controlled differences. The graph-level tasks are inductive. The node-level tasks are transductive, using sampled contexts on OGBN-Products and the full graph on Paris. The baselines are random-hash LSH/Reformer~\citep{kitaev2020reformer}, FAVOR+ Performer~\citep{choromanski2021rethinking}, deterministic ELU+1 Linear Transformer~\citep{katharopoulos2020transformers}, factorized Efficient Attention~\citep{shen2021efficient}, and ISAB~\citep{lee2019set}. Main benchmark tables report median task metrics over three seeds. \Cref{fig:task-metric-ranges} shows the observed ranges, with exact endpoints in \cref{app:task-metric-ranges}. Runtime is reported using the dataset-specific units indicated in each table. Peak GPU memory is the maximum allocation across runs. Paris also reports peak host resident set size (RSS). In result tables, $\uparrow$ and $\downarrow$ mark metrics where higher or lower values are preferred. Unlabeled diagnostic quantities are descriptive rather than strictly ordered. Model dimensions, optimizer settings, batching, dataset-specific validation protocols, \quark{} routing settings, and diagnostic definitions are given in \cref{app:experimental-details}.
 
 In graph learning, node-level permutation equivariance yields graph-level invariance when paired with an invariant readout. Given equivariant input representations, \quark{}'s learned routing assignments and collision kernel are compatible with permutation equivariance. However, within-bucket ordering can affect attention neighborhoods, so the current sorted-chunk \quark{} and Reformer-style hash-sorted backends do not guarantee this property. Permutation-equivariant sparse execution retaining \quark{}'s learned routing formulation is a possible future direction.
 
@@ -631,7 +637,7 @@ ISAB & 7.98 & 0.420 & 1.201 & 27\,200 & 26\,148 & 90.4 & 216 & 3.56 \\
 \subsection{OGBN-Products results}
 \label{sec:products-results}
 
-LSH gives the strongest validation and test accuracy on Products (\cref{tab:products-main-results}). \quark{} outperforms the tested linear, factorized, random-feature, and inducing-point alternatives in median test accuracy, but does not improve on random hashing in this setting. The advantage of learned routing on the other two benchmarks is therefore not universal.
+LSH gives the strongest validation and test accuracy on Products (\cref{tab:products-main-results}). \quark{} outperforms the tested linear, factorized, random-feature, and inducing-point alternatives in median test accuracy, but does not improve on random hashing in this setting. The advantage of learned routing on MalNetTiny and OpenABC-D is therefore not universal.
 
 \begin{table}[t]
 \centering
@@ -653,21 +659,55 @@ ISAB & 7.95 & 0.9060 & 0.7252 & 8\,392 & 235 & 3.95 \\
 \label{tab:products-main-results}
 \end{table}
 
+\FloatBarrier
+
+\subsection{City-Networks Paris results}
+\label{sec:paris-results}
+
+The Paris comparison processes the complete road network in each forward pass (\cref{tab:datasets}). Only training labels enter the supervised loss. All methods share a 16-layer GraphGPS backbone~\citep{rampasek2022gps} with local GCN and global attention branches (\cref{app:paris-protocol}).
+
+\quark{} achieves the highest median validation and test accuracy (\cref{tab:paris-results}). Its median test accuracy exceeds LSH by 1.28 percentage points, and it leads in test accuracy on each matched seed. Relative to LSH, training updates are slower and peak GPU and host memory are higher.
+
+The Linear Transformer shows sharp swings in validation accuracy despite declining training loss, while Efficient Attention shows intermittent training-loss spikes and validation drops.
+
+\newpage
+\begin{table}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\linewidth}{@{}Xcccccc@{}}
+\toprule
+Method & \shortstack{Params (M)\\ $\downarrow$} & \shortstack{Val. acc.\\ $\uparrow$} & \shortstack{Test acc.\\ $\uparrow$} & \shortstack{Train\\s/update $\downarrow$} & \shortstack{Val.\\s/pass $\downarrow$} & \shortstack{Peak memory\\GPU / RSS (GiB)} \\
+\midrule
+LSH & 2.13 & 0.4949 & 0.4910 & 3.25 & 0.177 & 1.26 / 45.38 \\
+Performer & 2.39 & 0.4940 & 0.4886 & 3.13 & 0.186 & 1.22 / 38.29 \\
+Linear Transformer & 2.39 & 0.4359 & 0.4350 & 2.19 & 0.107 & 1.22 / 29.24 \\
+Efficient Attention & 2.39 & 0.4788 & 0.4755 & 4.48 & 1.849 & 1.22 / 27.20 \\
+ISAB & 3.31 & 0.4862 & 0.4846 & 3.32 & 0.395 & 1.23 / 27.21 \\
+\quark{} (CS) & 2.42 & \textbf{0.5061} & \textbf{0.5038} & 3.60 & 0.197 & 1.44 / 49.28 \\
+\bottomrule
+\end{tabularx}
+\caption{Full-graph Paris node classification with a shared GraphGPS backbone. CS denotes global chunk summaries. Accuracy and runtime are medians over three seeds. Training time excludes validation. The last column reports peak GPU allocation and peak host resident set size (RSS), measured separately.}
+\label{tab:paris-results}
+\end{table}
+
+\FloatBarrier
+
 \subsection{Cross-benchmark summary}
 \label{sec:cross-benchmark-summary}
 
 \begin{samepage}
-\Cref{tab:cross-benchmark-scores,fig:cross-benchmark-scores} summarize task quality and resource efficiency without combining them into an overall ranking. For each metric and dataset $d$, let $x_{m,d}$ denote the reported value for method $m$, with $x_d^{\min}=\min_m x_{m,d}$ and $x_d^{\max}=\max_m x_{m,d}$. We normalize by
+\Cref{tab:cross-benchmark-scores,fig:cross-benchmark-scores} summarize task quality across all four benchmarks. The resource scores cover MalNetTiny, OpenABC-D, and OGBN-Products because Paris offloads tensors saved for backward to host memory. For each metric and dataset $d$, let $x_{m,d}$ denote the reported value for method $m$, with $x_d^{\min}=\min_m x_{m,d}$ and $x_d^{\max}=\max_m x_{m,d}$. We normalize by
 \begin{equation}
 s_{m,d}=\begin{cases}
 \dfrac{x_{m,d}-x_d^{\min}}{x_d^{\max}-x_d^{\min}}, & \text{higher is better},\\[4pt]
 \dfrac{x_d^{\max}-x_{m,d}}{x_d^{\max}-x_d^{\min}}, & \text{lower is better},
 \end{cases}
 \qquad
-\bar s_m=\frac{1}{3}\sum_d s_{m,d},
+\bar s_m=\frac{1}{|\mathcal{D}|}\sum_{d\in\mathcal{D}} s_{m,d},
 \label{eq:cross-benchmark-normalization}
 \end{equation}
-assigning $s_{m,d}=0.5$ if all methods tie. Task quality uses median test accuracy or normalized test MAE. Efficiency uses the reported training time (per 100 optimizer steps for OpenABC-D and per epoch otherwise) and peak allocated memory. Each dataset contributes equally. \quark{} has the strongest aggregate task quality, while other methods offer training-time or memory advantages.
+where $\mathcal{D}$ is the set of datasets used for that metric. We assign $s_{m,d}=0.5$ if all methods tie. Task quality uses median test accuracy or normalized test MAE. Efficiency uses the reported training time (per 100 optimizer steps for OpenABC-D and per epoch otherwise) and peak allocated memory. The included datasets receive equal weight within each metric. \quark{} has the strongest aggregate task quality, while other methods offer training-time or memory advantages.
 \par
 \end{samepage}
 
@@ -675,14 +715,14 @@ assigning $s_{m,d}=0.5$ if all methods tie. Task quality uses median test accura
 \centering
 \small
 \input{graphics/cross_benchmark_scorecard.tex}
-\caption{Cross-benchmark scores: equal-weight averages of independently min--max-normalized metrics from the three main results tables. Higher scores are better within each dimension; no overall score is formed.}
+\caption{Cross-benchmark scores. Task quality averages four benchmarks, including Paris. Training and memory efficiency average MalNetTiny, OpenABC-D, and OGBN-Products. Each score averages within-benchmark min--max-normalized values with equal weight. Higher is better.}
 \label{tab:cross-benchmark-scores}
 \end{table}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\textwidth,keepaspectratio]{cross_benchmark_scores}
-\caption{Pairwise comparisons of the cross-benchmark scores in \cref{tab:cross-benchmark-scores}. Each point represents an attention method. Panels compare task quality with memory efficiency (a) and training-time efficiency (b), and the two efficiency scores with each other (c). Scores are normalized within each dataset and averaged equally across benchmarks. Higher is better on both axes.}
+\caption{Pairwise comparisons of the cross-benchmark scores in \cref{tab:cross-benchmark-scores}. Each point represents an attention method. Panels compare task quality with memory efficiency (a) and training-time efficiency (b), and the two efficiency scores with each other (c). Task quality covers four benchmarks. Efficiency covers the three reversible Transformer benchmarks. Higher is better on both axes.}
 \label{fig:cross-benchmark-scores}
 \end{figure}
 
@@ -850,17 +890,19 @@ Maximum bucket occupancy fraction & 0.550 & 0.568 & 0.492 & 0.325 & 0.126 & 0.07
 
 The teacher geometry differs alongside the routing map. LSH distributes received attention more diffusely and its largest positive component spans almost all sampled tokens, whereas \quark{} has more concentrated attention. LSH's task advantage here contrasts with MalNetTiny, so neither geometry is universally preferable. The jointly varying teacher and routing statistics are consistent with co-adaptation, but this comparison does not isolate its causal contribution. Routing fidelity must therefore be interpreted relative to the learned attention geometry and downstream task, not as a standalone ranking of model quality.
 
+\FloatBarrier
+
 \section{Conclusion}
 \label{sec:conclusion}
 
-Rather than treating sparse attention as a fixed connectivity rule or an approximation to every dense attention score, this work asks whether the relationships that matter to attention can themselves determine a discrete routing structure. \quark{} makes this possible by learning binary partitions from attention-derived supervision: important token pairs are encouraged to share an address, while excess background collisions are discouraged. The resulting partitions are executed as hard sparse attention, with learning taking place through a separate differentiable collision objective. The routing structure is learned jointly with the task model during training, rather than specified in a separate post-training step. In this way, routing can adapt alongside the representations that generate the attention pattern without requiring gradients through discrete assignments.
+\quark{} applies relational compression to sparse attention by learning a discrete partition of the model's attention-induced interaction graph. Its differentiable collision objective encourages attention-important token pairs to share an address and discourages excess background collisions. When routing inputs remain attached, gradients from this objective also shape the representations that determine attention. This allows routing and attention to adapt together during task training, while the forward pass uses hard sparse attention.
 
-Across three controlled graph benchmarks, the approach achieves the highest median test accuracy on MalNetTiny and the lowest aggregate normalized test error on OpenABC-D, although random-hash LSH remains stronger on OGBN-Products. The diagnostic analyses reveal that stronger collision enrichment, higher bucket utilization, or greater preservation of attention-important pairs do not individually guarantee better task performance. The execution ablations likewise demonstrate the computational trade-offs associated with different communication paths. On MalNetTiny, the learned encoder outperforms the frozen random encoder on all three seeds. Detaching the auxiliary routing inputs reduces training time without a consistent change in test accuracy. Together, these findings support learned relational partitioning as a viable approach to sparse attention, where the value of a routing structure depends not only on which relationships it preserves, but also on the attention geometry, downstream task, and cost of executing it.
+\quark{} achieves strong task performance across controlled graph benchmarks. The routing diagnostics highlight that the usefulness of a partition depends on the learned attention geometry and the downstream task.
 
-\clearpage
 \section*{Acknowledgements}
 This research was supported by Fleet Space (\url{https://www.fleet.space}). I gratefully acknowledge my colleagues at Fleet Space for access to infrastructure and for their cooperation, which greatly assisted the research.
 
+\clearpage
 \bibliographystyle{plainnat}
 \bibliography{quark_attention_references}
 
@@ -872,23 +914,25 @@ This research was supported by Fleet Space (\url{https://www.fleet.space}). I gr
 \section{Experimental Details}
 \label{app:experimental-details}
 
-\subsection{Common model and training protocol}
+\subsection{Shared experimental settings}
 \label{app:common-protocol}
 
-The attention encoder uses eight reversible layers, hidden size 128, eight heads, head width 64, feed-forward width 512, GELU activations, and no trunk dropout. The reversible stack carries two hidden streams, giving encoded node states of width 256. For non-causal attention without order-dependent features, dense attention, Performer, Linear Transformer, Efficient Attention, and ISAB are permutation-equivariant operators, whereas the evaluated LSH/Reformer and \quark{} sorted-chunk backends have no such guarantee.
+The main comparisons use seeds 52, 53, and 54 and one NVIDIA GeForce RTX 5070 Ti with 16 GB of VRAM per run. The reproduction environment uses PyTorch Geometric 2.7.0. We train in FP32 with AdamW and weight decay $10^{-5}$. Validation determines checkpoint selection for the final test evaluation. We report wall-clock runtimes, with validation timed separately and excluded from training time. Peak GPU tensor allocation is the maximum across seeds.
+
+For MalNetTiny, OpenABC-D, and OGBN-Products, the attention encoder uses eight reversible layers, hidden size 128, eight heads, head width 64, feed-forward width 512, GELU activations, and no trunk dropout. The reversible stack carries two hidden streams, giving encoded node states of width 256. For non-causal attention without order-dependent features, dense attention, Performer, Linear Transformer, Efficient Attention, and ISAB are permutation-equivariant operators, whereas the evaluated LSH/Reformer and \quark{} sorted-chunk backends have no such guarantee.
 
 For MalNetTiny and OpenABC-D, node features are mapped by a linear layer, layer normalization, and GELU. Node outputs are mean-pooled and passed to a classifier or regression MLP. Graph edges supply the initial structural features without a parallel message-passing path. A dynamic graph sampler packs examples under a dataset-specific node budget. Training batches are size-sorted before packing to reduce dense-padding waste, with small node-count jitter applied to the sort key and the packed batches shuffled. Validation and test batches use deterministic size-sorted packing.
 
-The main comparisons use seeds 52, 53, and 54 and one NVIDIA GeForce RTX 5070 Ti with 16 GB of VRAM per run. Training uses FP32 tensors without mixed-precision autocast. Reported runtimes are elapsed wall-clock times, with validation timed separately and excluded from training time. All use AdamW with weight decay $10^{-5}$, linear warmup over the first 1\% of estimated optimizer steps, cosine learning-rate decay, and gradient clipping at norm 5. The learning rates and baseline sizes are:
+The reversible Transformer benchmarks use linear warmup over the first 1\% of estimated optimizer steps, followed by cosine learning-rate decay, with gradient clipping at norm 5. The table below gives the base learning rates and baseline sizes for all four benchmarks.
 \begin{center}
 \small
-\begin{tabular}{@{}lccc@{}}
+\begin{tabular}{@{}lcccc@{}}
 \toprule
-Setting & MalNetTiny & OpenABC-D & OGBN-Products \\
+Setting & MalNetTiny & OpenABC-D & OGBN-Products & Paris \\
 \midrule
-Learning rate & $3\times10^{-4}$ & $10^{-3}$ & $10^{-3}$ \\
-LSH bucket factors & $128$ & $32\times32$ & $64\times64$ \\
-ISAB inducing points & $64$ & $64$ & $32$ \\
+Learning rate & $3\times10^{-4}$ & $10^{-3}$ & $10^{-3}$ & $5\times10^{-4}$ \\
+LSH bucket factors & $128$ & $32\times32$ & $64\times64$ & $64\times64$ \\
+ISAB inducing points & $64$ & $64$ & $32$ & $64$ \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -924,13 +968,6 @@ The main MalNetTiny comparison compacts node IDs before feature construction. Dy
 \paragraph{Routing ablation settings}
 The gradient and encoder-freezing ablations use the MalNetTiny settings above and global chunk summaries (\cref{app:common-protocol}). Performance runs use the main comparison seeds. Diagnostics use seed 52 and record routing measurements every 20 optimizer steps.
 
-\subsection{OGBN-Products protocol}
-\label{app:products-protocol}
-
-Each Products batch contains 32 seed nodes and uses three-hop neighbor fanouts $(25,25,20)$ for training, validation, and test. This gives a no-overlap upper bound of 420\,832 sampled nodes per batch. Duplicate sampled nodes reduce the realized context. A linear projection followed by one GCN layer, batch normalization, and GELU supplies the attention encoder's input. The cross-method comparison trains for 13 epochs. Validation at epoch boundaries selects the checkpoint. Early stopping is disabled. Only epoch-level training loss and validation accuracy are recorded during the cross-method comparison.
-
-\quark{} uses ten routing bits per head and routing-loss weight $0.005$. The controller initializes $\lambda_{\mathrm{U}}=1.0$ and updates every 100 training steps. The selected 13-epoch configuration uses $u_{\mathrm{target}}=0.025$.
-
 \subsection{OpenABC-D protocol}
 \label{app:openabcd-protocol}
 
@@ -940,10 +977,26 @@ OpenABC-D runs use compact topological node encodings, no data augmentation, and
 
 \quark{} uses six bits per head, routing-loss weight $0.015$, and fixed uniformity weight $0.3$. The held-out test split contains 6k graphs with mean 79k nodes and maximum nearly 140k nodes, compared with 27k train and 33k validation mean nodes.
 
+\subsection{OGBN-Products protocol}
+\label{app:products-protocol}
+
+Each Products batch contains 32 seed nodes and uses three-hop neighbor fanouts $(25,25,20)$ for training, validation, and test. This gives a no-overlap upper bound of 420\,832 sampled nodes per batch. Duplicate sampled nodes reduce the realized context. A linear projection followed by one GCN layer, batch normalization, and GELU supplies the attention encoder's input. The cross-method comparison trains for 13 epochs. Validation at epoch boundaries selects the checkpoint. Early stopping is disabled. Only epoch-level training loss and validation accuracy are recorded during the cross-method comparison.
+
+\quark{} uses ten routing bits per head and routing-loss weight $0.005$. The controller initializes $\lambda_{\mathrm{U}}=1.0$ and updates every 100 training steps. The selected 13-epoch configuration uses $u_{\mathrm{target}}=0.025$.
+
+\subsection{City-Networks Paris protocol}
+\label{app:paris-protocol}
+
+We closely follow the GraphGPS setup of \citet{liang2026citynetworks} for the Paris comparison. We use the released augmented features and masks without extra positional encodings. The split contains $11\,412$ training, $11\,412$ validation, and $91\,303$ test nodes. Each layer combines parallel GCN and non-causal attention branches followed by a feed-forward block, with ReLU, batch normalization, and dropout of 0.2. We use the benchmark paper's default hidden width of 128 with one attention head and a feed-forward width of 256.
+
+We train for 7,000 full-graph updates, warming up linearly for 100 updates and then holding the base learning rate constant (\cref{app:common-protocol}). Gradient clipping and early stopping are disabled. Validation runs after the first update and every 100 updates. We evaluate the test split once after restoring the selected checkpoint. To fit the full graph, all methods offload tensors saved for backward to the CPU. Step-level diagnostics are disabled. Peak host RSS is measured with GNU \texttt{time} over each method's three-seed process.
+
+Following the shared routing settings in \cref{app:common-protocol}, \quark{} samples routing positions from the full graph and propagates the auxiliary gradients into the attention representations. It uses 12 routing bits, fixed $\lambda_{\mathrm{U}}=2.25$, and $\lambda_{\mathrm{routing}}\approx 2.13\times10^{-3}$.
+
 \begin{figure}[p]
 \centering
 \includegraphics[width=\textwidth]{task_metric_ranges}
-\caption{Task metrics across three seeds for the main benchmarks and the MalNetTiny execution-backend ablation. Dots show medians and capped lines span the observed minima and maxima. Method colors match \cref{fig:cross-benchmark-scores}. Each panel uses its own horizontal scale. Higher is better for accuracy and lower is better for mean absolute error (MAE). \Cref{app:task-metric-ranges} lists the exact endpoints.}
+\caption{Task metrics across three seeds for all four benchmarks and the MalNetTiny execution-backend ablation. Dots show medians and capped lines span the observed minima and maxima. Method colors match \cref{fig:cross-benchmark-scores}. Each panel uses its own horizontal scale. Higher is better for accuracy and lower is better for mean absolute error (MAE). \Cref{app:task-metric-ranges} lists the exact endpoints.}
 \label{fig:task-metric-ranges}
 \end{figure}
 
@@ -953,7 +1006,7 @@ OpenABC-D runs use compact topological node encodings, no data augmentation, and
 \label{app:task-metric-ranges}
 
 Each cell gives the minimum and maximum across the same three seeds used for the medians in
-\cref{tab:malnet-main-results,tab:openabcd-main-results,tab:products-main-results,tab:malnet-quark-ablations}.
+\cref{tab:malnet-main-results,tab:openabcd-main-results,tab:products-main-results,tab:paris-results,tab:malnet-quark-ablations}.
 
 \input{graphics/task_metric_range_endpoints}
 

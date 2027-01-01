@@ -33,11 +33,13 @@ def test_invalid_normalization_fails(values: list[float]) -> None:
 def test_reads_final_metrics_without_changing_them() -> None:
     """Read medians, TeX thousands separators, and bold cells from all tables."""
     results = summary.read_results(PAPER_DIR / "quark_attention.tex")
-    assert set(results) == {"malnet", "openabcd", "products"}
+    assert set(results) == {"malnet", "openabcd", "products", "paris"}
     assert all(set(methods) == set(summary.METHODS) for methods in results.values())
     assert results["malnet"]["QuARK"] == (0.863, 54.66, 2.50)
     assert results["openabcd"]["QuARK"] == (1.064, 101.4, 8.17)
     assert results["products"]["Performer"] == (0.7075, 11690, 11.64)
+    assert results["paris"]["QuARK"] == (0.5038,)
+    assert results["paris"]["LSH / Reformer"] == (0.4910,)
 
 
 @pytest.mark.parametrize("damage", ["missing_method", "duplicate_method", "invalid_metric"])
@@ -66,14 +68,17 @@ def test_aggregate_matches_independent_decimal_reference() -> None:
     for method in summary.METHODS:
         for metric in range(3):
             reference = []
-            for dataset in ("malnet", "openabcd", "products"):
+            datasets = (
+                ("malnet", "openabcd", "products", "paris") if metric == 0 else ("malnet", "openabcd", "products")
+            )
+            for dataset in datasets:
                 values = {key: Decimal(str(row[metric])) for key, row in results[dataset].items()}
                 low, high = min(values.values()), max(values.values())
                 if metric == 0 and dataset != "openabcd":
                     reference.append((values[method] - low) / (high - low))
                 else:
                     reference.append((high - values[method]) / (high - low))
-            assert scores[method][metric] == pytest.approx(float(sum(reference) / 3))
+            assert scores[method][metric] == pytest.approx(float(sum(reference) / len(datasets)))
             assert 0 <= scores[method][metric] <= 1
     assert max(scores, key=lambda method: scores[method][0]) == "QuARK"
 
@@ -84,9 +89,10 @@ def test_aggregation_is_equal_per_dataset() -> None:
         dataset: {method: (float(index), float(index), float(index)) for index, method in enumerate(summary.METHODS)}
         for dataset in ("malnet", "openabcd", "products")
     }
+    results["paris"] = {method: (float(index),) for index, method in enumerate(summary.METHODS)}
     scores = summary.aggregate_scores(results)
-    assert scores["LSH / Reformer"] == pytest.approx((1 / 3, 1, 1))
-    assert scores["QuARK"] == pytest.approx((2 / 3, 0, 0))
+    assert scores["LSH / Reformer"] == pytest.approx((1 / 4, 1, 1))
+    assert scores["QuARK"] == pytest.approx((3 / 4, 0, 0))
     del results["products"]["Performer"]
     with pytest.raises(ValueError, match="six methods"):
         summary.aggregate_scores(results)

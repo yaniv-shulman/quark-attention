@@ -160,25 +160,25 @@ table to `malnet_tiny.malnet_tiny_` and pass it to the runner's `--config`.
 
 | Suffix | Variant | Paper |
 | --- | --- | --- |
-| `quark` | Learned routing, attached samples, and global chunk summaries | Tables 3, 8, B.12 |
-| `lsh` | Reformer with one hash round and 128 buckets | Tables 3, 7 and Figure 4 |
+| `quark` | Learned routing, attached samples, and global chunk summaries | Tables 3, 9, B.13 |
+| `lsh` | Reformer with one hash round and 128 buckets | Tables 3, 8 and Figure 4 |
 | `performer` | Performer with 266 positive random features per head | Table 3 |
 | `linear_transformer` | Deterministic linear attention with the ELU+1 feature map | Table 3 |
 | `efficient_attention` | Factorized attention with softmax normalization | Table 3 |
 | `isab` | Induced set attention with 64 inducing points | Table 3 |
-| `quark_sorted_chunk` | Learned routing with sorted chunks | Table B.12 |
-| `quark_bucket_summary_projected` | Learned routing with projected bucket summaries | Table B.12 |
-| `quark_detached_samples` | Learned router trained on detached samples | Tables 8–9 and Figure 5 |
-| `quark_frozen_router` | Randomly initialized router held fixed, with detached samples | Tables 8–9 and Figure 5 |
+| `quark_sorted_chunk` | Learned routing with sorted chunks | Table B.13 |
+| `quark_bucket_summary_projected` | Learned routing with projected bucket summaries | Table B.13 |
+| `quark_detached_samples` | Learned router trained on detached samples | Tables 9–10 and Figure 5 |
+| `quark_frozen_router` | Randomly initialized router held fixed, with detached samples | Tables 9–10 and Figure 5 |
 | `quark_layerwise_param_matched` | Eight independent 32-unit routers | Routing Encoder Sharing Ablation |
 | `quark_shared_wide` | One shared 2,048-unit router | Routing Encoder Sharing Ablation |
 | `quark_layerwise` | Eight independent 256-unit routers | Routing Encoder Sharing Ablation |
 
 `malnet-diagnostics` reuses `quark` for the four controller targets in
-Table 7 and Figure 4 via `--quark-target-utilization`. The target-0.05 run supplies the learned,
-attached diagnostic in Table 9 and Figure 5. The `malnet-tiny` suite supplies
-the learned, attached performance row in Table 8 and the chunk-summary row
-in Table B.12.
+Table 8 and Figure 4 via `--quark-target-utilization`. The target-0.05 run supplies the learned,
+attached diagnostic in Table 10 and Figure 5. The `malnet-tiny` suite supplies
+the learned, attached performance row in Table 9 and the chunk-summary row
+in Table B.13.
 
 ## Regression checks
 
@@ -234,8 +234,9 @@ poetry run python paper/scripts/plot_routing_diagnostics.py \
   products-sweep "$QUA_OUT_DIR/experiments/products-diag"
 ```
 
-The cross-benchmark scorecard reads the three main performance tables in the
-manuscript. The generator writes its output under `$QUA_OUT_DIR/paper/graphics`.
+The cross-benchmark scorecard reads the four main performance tables in the manuscript. Task quality includes Paris.
+Training and memory efficiency cover MalNetTiny, OpenABC-D, and OGBN-Products, which use the same device-memory policy.
+The generator writes its output under `$QUA_OUT_DIR/paper/graphics`.
 Use `--check` to validate the copy shipped with the paper.
 
 ```bash
